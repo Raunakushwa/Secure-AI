@@ -1,0 +1,4 @@
+{
+  "name": "SecurAI Analyzer",
+  "description": "AI-Powered Web Security Analyzer PoC (MERN + Python ML). Scans URLs or code snippets for vulnerabilities using static analysis and ML prediction."
+}
