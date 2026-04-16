@@ -34,7 +34,11 @@ server/dist/
 
 # Logs
 logs/
+.logs/
 *.log
+
+# Makefile runtime dirs
+.run/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
