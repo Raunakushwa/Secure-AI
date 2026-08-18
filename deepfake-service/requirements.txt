@@ -1,0 +1,20 @@
+# Core analysis
+numpy
+pillow
+opencv-python-headless
+scipy
+piexif
+
+# Service
+flask
+flask-cors
+
+# Model. CPU wheels:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+# The service runs without these - it falls back to forensic signals only.
+torch
+torchvision
+
+# Training and evaluation only
+pyarrow
+scikit-learn

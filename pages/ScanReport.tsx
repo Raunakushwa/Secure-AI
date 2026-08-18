@@ -1,151 +1,254 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { fetchScanById, getReportPdfUrl } from '../services/api';
+import {
+  ArrowLeft, Download, ShieldCheck, Cpu, CircleOff, AlertCircle, Wrench, Loader2,
+} from 'lucide-react';
+import { fetchScanById, downloadReport, ApiError } from '../services/api';
 import { ScanResult, Issue } from '../types';
-import RiskBadge from '../components/RiskBadge';
-import { ArrowLeft, Download, AlertTriangle, CheckCircle, ShieldAlert, Cpu, Terminal, FileCode } from 'lucide-react';
+import { RiskDial, SeverityChip } from '../components/RiskBadge';
+import MediaReport from '../components/MediaReport';
+
+const RAIL: Record<string, string> = {
+  High: 'before:bg-crit',
+  Medium: 'before:bg-high',
+  Low: 'before:bg-med',
+};
+
+/**
+ * One finding.
+ *
+ * Ordered the way a person triages: what it is, where it is, why it matters,
+ * then the fix. The severity rail on the left lets the eye scan the column and
+ * find the reds without reading a word.
+ */
+const Finding: React.FC<{ issue: Issue }> = ({ issue }) => (
+  <article
+    className={`relative pl-5 pr-5 py-5 before:absolute before:left-0 before:top-0 before:bottom-0
+                before:w-[3px] ${RAIL[issue.severity] ?? 'before:bg-line-strong'}`}
+  >
+    <div className="flex flex-wrap items-center gap-2.5 mb-2">
+      <SeverityChip severity={issue.severity} />
+      <h3 className="text-[15px] font-semibold tracking-tight">{issue.type}</h3>
+      {issue.ruleId && <span className="num text-2xs text-ink-3">{issue.ruleId}</span>}
+      {issue.location && (
+        <span className="num text-2xs text-ink-2 ml-auto shrink-0">{issue.location}</span>
+      )}
+    </div>
+
+    {(issue.cwe || issue.owasp || issue.confidence) && (
+      <div className="flex flex-wrap gap-1.5 mb-3">
+        {issue.cwe && issue.cwe !== 'n/a' && <span className="chip-neutral">{issue.cwe}</span>}
+        {issue.owasp && issue.owasp !== 'n/a' && <span className="chip-neutral">{issue.owasp}</span>}
+        {issue.confidence && <span className="chip-neutral">{issue.confidence} confidence</span>}
+      </div>
+    )}
+
+    <p className="text-sm text-ink-2 leading-relaxed max-w-[68ch]">{issue.description}</p>
+
+    {issue.snippet && (
+      <pre className="mt-3 rounded border border-line bg-inset px-3 py-2.5 overflow-x-auto">
+        <code className="font-mono text-xs text-ink-2">
+          <span className="text-ink-3/60 select-none mr-4 tabular">{issue.line}</span>
+          {issue.snippet}
+        </code>
+      </pre>
+    )}
+
+    <div className="mt-3 flex items-start gap-2.5 rounded border border-line bg-raised/60 px-3 py-2.5">
+      <Wrench className="w-3.5 h-3.5 text-ink-3 mt-0.5 shrink-0" strokeWidth={1.75} />
+      <p className="text-sm text-ink-2 leading-relaxed max-w-[68ch]">{issue.recommendation}</p>
+    </div>
+  </article>
+);
 
 const ScanReport: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
-    if (id) {
-      fetchScanById(id).then(setScan).finally(() => setLoading(false));
-    }
+    if (!id) return;
+    setLoading(true);
+    fetchScanById(id)
+      .then(setScan)
+      .catch((e: ApiError) => setError(e.message))
+      .finally(() => setLoading(false));
   }, [id]);
 
-  if (loading) return <div className="p-8 text-center text-cyber-400 font-mono animate-pulse">Decrypting Report Data...</div>;
-  if (!scan) return <div className="p-8 text-center text-red-400 font-mono">ERROR: Report Corrupted or Missing</div>;
-
-  const downloadReport = () => {
-      window.open(getReportPdfUrl(scan._id), '_blank');
+  const handleDownload = async () => {
+    if (!scan) return;
+    setDownloading(true);
+    setError('');
+    try {
+      await downloadReport(scan._id, `securai-${scan._id.slice(-6)}.pdf`);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'The report could not be downloaded.');
+    } finally {
+      setDownloading(false);
+    }
   };
 
+  if (loading) {
+    return (
+      <div className="mx-auto max-w-5xl px-5 sm:px-8 py-20 flex items-center gap-2.5 text-ink-3">
+        <Loader2 className="w-4 h-4 animate-spin" strokeWidth={2} />
+        <span className="text-sm">Loading report…</span>
+      </div>
+    );
+  }
+
+  if (!scan) {
+    return (
+      <div className="mx-auto max-w-lg px-5 py-24 text-center">
+        <CircleOff className="w-8 h-8 text-ink-3 mx-auto mb-4" strokeWidth={1.5} />
+        <p className="text-ink-2">{error || 'That scan could not be found.'}</p>
+        <Link to="/" className="btn-ghost mt-6">
+          Back to console
+        </Link>
+      </div>
+    );
+  }
+
+  const isMedia = scan.scanType === 'media';
+  const counts = scan.issues.reduce<Record<string, number>>(
+    (a, i) => ({ ...a, [i.severity]: (a[i.severity] || 0) + 1 }),
+    {}
+  );
+  const ordered = ['High', 'Medium', 'Low'];
+  const issues = [...scan.issues].sort(
+    (a, b) => ordered.indexOf(a.severity) - ordered.indexOf(b.severity) || (a.line ?? 0) - (b.line ?? 0)
+  );
+
   return (
-    <div className="max-w-6xl mx-auto pb-12 font-mono">
-      <Link to="/" className="inline-flex items-center space-x-2 text-cyber-400 hover:text-white mb-6 transition-colors uppercase text-xs font-bold tracking-widest">
-        <ArrowLeft className="w-4 h-4" />
-        <span>Return to Base</span>
+    <div className="mx-auto max-w-5xl px-5 sm:px-8 py-8 sm:py-10 animate-fade-up">
+      <Link
+        to="/"
+        className="inline-flex items-center gap-1.5 text-sm text-ink-3 hover:text-ink transition-colors mb-6"
+      >
+        <ArrowLeft className="w-4 h-4" strokeWidth={1.75} />
+        Console
       </Link>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 mb-8">
-          {/* Header Card */}
-          <div className="lg:col-span-2 bg-cyber-800/80 backdrop-blur border border-cyber-700 rounded-xl p-8 shadow-2xl relative overflow-hidden">
-             {/* Background Decoration */}
-            <div className="absolute top-0 right-0 p-4 opacity-10">
-                <ShieldAlert className="w-64 h-64 text-cyber-500" />
-            </div>
-
-            <div className="relative z-10">
-                <div className="flex justify-between items-start mb-6">
-                    <div>
-                        <h1 className="text-2xl font-bold text-white mb-2 flex items-center gap-3">
-                            Analysis Report
-                            <span className="text-xs bg-cyber-900 border border-cyber-500 text-cyber-400 px-2 py-1 rounded">#{scan._id.slice(-6)}</span>
-                        </h1>
-                        <div className="flex items-center space-x-2 text-slate-400 text-sm">
-                            <FileCode className="w-4 h-4" />
-                            <span className="break-all">{scan.target}</span>
-                        </div>
-                    </div>
-                    <button 
-                        onClick={downloadReport}
-                        className="flex items-center space-x-2 bg-cyber-900 hover:bg-black border border-cyber-700 text-white px-4 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors"
-                    >
-                        <Download className="w-4 h-4" />
-                        <span>Export PDF</span>
-                    </button>
-                </div>
-
-                <div className="grid grid-cols-2 md:grid-cols-3 gap-4 mt-8">
-                    <div className="bg-cyber-900/80 p-4 rounded border border-cyber-700">
-                        <p className="text-[10px] text-slate-500 uppercase tracking-widest mb-1">Threat Level</p>
-                        <RiskBadge score={scan.riskScore} size="lg" />
-                    </div>
-                    <div className="bg-cyber-900/80 p-4 rounded border border-cyber-700">
-                        <p className="text-[10px] text-slate-500 uppercase tracking-widest mb-1">AI Probability</p>
-                        <div className="text-3xl font-bold text-cyber-400 font-sans">{(scan.mlScore * 100).toFixed(1)}%</div>
-                        <div className="w-full bg-slate-800 h-1 mt-2">
-                             <div className="bg-cyber-500 h-full transition-all duration-1000" style={{width: `${scan.mlScore * 100}%`}}></div>
-                        </div>
-                    </div>
-                    <div className="bg-cyber-900/80 p-4 rounded border border-cyber-700">
-                        <p className="text-[10px] text-slate-500 uppercase tracking-widest mb-1">Detections</p>
-                        <div className="text-3xl font-bold text-white font-sans">{scan.issues.length}</div>
-                        <p className="text-xs text-slate-500 mt-1">Anomalies Found</p>
-                    </div>
-                </div>
-            </div>
+      <header className="flex flex-wrap items-start justify-between gap-6 pb-6 border-b border-line">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2.5 mb-2">
+            <h1 className="text-2xl font-semibold tracking-tight">
+              {isMedia ? 'Media authenticity' : 'Code analysis'}
+            </h1>
+            <span className="num text-2xs text-ink-3">#{scan._id.slice(-6)}</span>
           </div>
+          <p className="font-mono text-sm text-ink-2 break-all max-w-[60ch]">{scan.target}</p>
+          <p className="mt-1.5 text-2xs text-ink-3">
+            {new Date(scan.createdAt).toLocaleString()}
+            {scan.linesScanned ? ` · ${scan.linesScanned} lines` : ''}
+            {scan.language && scan.language !== 'any' ? ` · ${scan.language}` : ''}
+          </p>
+        </div>
 
-          {/* Raw Input Preview */}
-          <div className="lg:col-span-1 bg-black border border-cyber-700 rounded-xl p-0 overflow-hidden flex flex-col">
-              <div className="bg-cyber-900 p-3 border-b border-cyber-700 flex items-center justify-between">
-                  <span className="text-xs text-slate-400 font-bold uppercase">Payload Preview</span>
-                  <Terminal className="w-4 h-4 text-cyber-500" />
-              </div>
-              <div className="p-4 overflow-auto text-xs text-slate-300 font-mono flex-1 opacity-80">
-                  {scan.rawInput ? (
-                      <pre className="whitespace-pre-wrap break-all">{scan.rawInput}</pre>
+        <button onClick={handleDownload} disabled={downloading} className="btn-ghost shrink-0">
+          {downloading ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={2} />
+          ) : (
+            <Download className="w-3.5 h-3.5" strokeWidth={1.75} />
+          )}
+          {downloading ? 'Preparing' : 'Export PDF'}
+        </button>
+      </header>
+
+      {error && (
+        <p role="alert" className="mt-5 flex items-start gap-2 text-sm text-crit">
+          <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" strokeWidth={1.75} />
+          {error}
+        </p>
+      )}
+
+      {isMedia ? (
+        <div className="mt-8">
+          <MediaReport scan={scan} />
+        </div>
+      ) : (
+        <>
+          {/* ------------------------------------------------------- summary */}
+          <section className="mt-8 grid sm:grid-cols-[auto_1fr] gap-8 items-center">
+            <RiskDial score={scan.riskScore} />
+
+            <dl className="grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-5">
+              {[
+                ['Findings', scan.issues.length, null],
+                ['High', counts.High ?? 0, (counts.High ?? 0) > 0 ? 'text-crit' : null],
+                ['Medium', counts.Medium ?? 0, (counts.Medium ?? 0) > 0 ? 'text-high' : null],
+                ['Low', counts.Low ?? 0, (counts.Low ?? 0) > 0 ? 'text-med' : null],
+              ].map(([label, value, tone]) => (
+                <div key={String(label)}>
+                  <dt className="label mb-1.5">{label}</dt>
+                  <dd className={`num text-xl font-semibold ${(tone as string) ?? 'text-ink'}`}>
+                    {value as number}
+                  </dd>
+                </div>
+              ))}
+
+              <div className="col-span-2 sm:col-span-4 pt-1">
+                <dt className="label mb-1.5 flex items-center gap-1.5">
+                  <Cpu className="w-3 h-3" strokeWidth={1.75} />
+                  Classifier
+                </dt>
+                <dd className="text-sm text-ink-2">
+                  {scan.mlAvailable && scan.mlScore != null ? (
+                    <>
+                      <span className="num text-ink">{(scan.mlScore * 100).toFixed(1)}%</span>
+                      <span className="text-ink-3"> · contributes 15% of the score</span>
+                    </>
                   ) : (
-                      <span className="italic text-slate-600">No raw data available.</span>
+                    <span className="text-high">
+                      Unavailable — scored from rules alone
+                    </span>
                   )}
+                </dd>
               </div>
-          </div>
-      </div>
+            </dl>
+          </section>
 
-      {/* Issues List */}
-      <div className="bg-cyber-800/50 border border-cyber-700 rounded-xl overflow-hidden shadow-xl">
-          <div className="p-4 border-b border-cyber-700 bg-cyber-900/80 flex items-center space-x-3">
-             <div className="p-1 bg-red-500/20 rounded">
-                 <ShieldAlert className="w-5 h-5 text-red-400" />
-             </div>
-             <h3 className="text-lg font-bold text-white tracking-tight">Vulnerability Manifest</h3>
-          </div>
-          
-          <div className="divide-y divide-cyber-700">
-            {scan.issues.length === 0 ? (
-                <div className="p-12 text-center flex flex-col items-center">
-                    <CheckCircle className="w-16 h-16 text-green-500 mb-4 opacity-80" />
-                    <h3 className="text-xl font-bold text-white mb-2">System Secure</h3>
-                    <p className="text-slate-400 max-w-md">Heuristic analysis and ML models detected no active threats in the submitted payload.</p>
-                </div>
+          {/* ------------------------------------------------------ findings */}
+          <section className="mt-10">
+            <div className="flex items-baseline justify-between gap-4 mb-3">
+              <h2 className="text-lg font-semibold tracking-tight">Findings</h2>
+              {issues.length > 0 && (
+                <span className="text-2xs text-ink-3">most severe first</span>
+              )}
+            </div>
+
+            {issues.length === 0 ? (
+              <div className="panel px-6 py-14 text-center">
+                <ShieldCheck className="w-8 h-8 text-ok mx-auto mb-3" strokeWidth={1.5} />
+                <p className="text-ink">No rule matched</p>
+                <p className="mt-1.5 text-sm text-ink-3 max-w-md mx-auto leading-relaxed">
+                  That is not proof the input is safe — the scanner only reports patterns
+                  it has rules for.
+                </p>
+              </div>
             ) : (
-                scan.issues.map((issue, idx) => (
-                    <div key={idx} className="p-6 hover:bg-cyber-700/30 transition-colors group">
-                        <div className="flex items-start justify-between mb-3">
-                            <div className="flex items-center space-x-4">
-                                <span className={`px-3 py-1 rounded-sm text-xs font-bold uppercase tracking-wider border 
-                                    ${issue.severity === 'High' ? 'bg-red-500/10 text-red-400 border-red-500/30' : 
-                                      issue.severity === 'Medium' ? 'bg-yellow-500/10 text-yellow-400 border-yellow-500/30' : 
-                                      'bg-blue-500/10 text-blue-400 border-blue-500/30'}`}>
-                                    {issue.severity}
-                                </span>
-                                <span className="text-lg font-bold text-slate-200 group-hover:text-white transition-colors">{issue.type}</span>
-                            </div>
-                            {issue.type === 'ML_FLAG' && (
-                                <div className="flex items-center space-x-1 text-[10px] font-bold text-purple-400 bg-purple-500/10 px-2 py-1 rounded border border-purple-500/30">
-                                    <Cpu className="w-3 h-3" />
-                                    <span>AI INFERENCE</span>
-                                </div>
-                            )}
-                        </div>
-                        <p className="text-slate-400 mb-4 text-sm leading-relaxed border-l-2 border-cyber-700 pl-4">{issue.description}</p>
-                        
-                        <div className="bg-cyber-900/50 p-4 rounded border border-cyber-700/50 flex items-start gap-3">
-                            <AlertTriangle className="w-4 h-4 text-cyber-500 mt-0.5" />
-                            <div>
-                                <h4 className="text-xs font-bold text-cyber-500 uppercase mb-1">Remediation Protocol</h4>
-                                <p className="text-sm text-slate-300">{issue.recommendation}</p>
-                            </div>
-                        </div>
-                    </div>
-                ))
+              <div className="panel divide-y divide-line overflow-hidden">
+                {issues.map((issue, i) => (
+                  <Finding key={`${issue.ruleId}-${issue.line}-${i}`} issue={issue} />
+                ))}
+              </div>
             )}
-          </div>
-      </div>
+          </section>
+
+          {scan.rawInput && (
+            <section className="mt-10">
+              <h2 className="text-lg font-semibold tracking-tight mb-3">Submitted input</h2>
+              <pre className="panel p-4 overflow-auto max-h-80">
+                <code className="font-mono text-xs text-ink-2 whitespace-pre-wrap break-all">
+                  {scan.rawInput}
+                </code>
+              </pre>
+            </section>
+          )}
+        </>
+      )}
     </div>
   );
 };

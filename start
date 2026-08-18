@@ -1,0 +1,455 @@
+#!/usr/bin/env bash
+#
+#   start — bring the whole SecurAI stack up from a fresh clone.
+#
+#   Clone the repo, run ./start, and it installs every dependency, starts the
+#   four services and a database, waits until they are actually answering, and
+#   opens the site. Re-running it is cheap: every step checks whether it has
+#   already been done.
+#
+#     start            install what is missing, start everything, open the site
+#     start stop       stop every service this script started
+#     start status     what is up, what is not
+#     start logs       tail all service logs
+#     start doctor     check prerequisites and explain anything missing
+#     start train      train the deepfake model (downloads ~1.5 GB of data)
+#     start bench      run the analyzer and detector benchmarks
+#     start reset      stop, then delete installed deps and generated files
+#
+set -uo pipefail
+
+# Resolve the repo root even when invoked through a symlink on PATH.
+SELF="${BASH_SOURCE[0]}"
+while [ -L "$SELF" ]; do SELF="$(readlink "$SELF")"; done
+ROOT="$(cd "$(dirname "$SELF")" && pwd)"
+cd "$ROOT"
+
+SERVER="$ROOT/server"
+ML="$ROOT/ml-service"
+DF="$ROOT/deepfake-service"
+RUN="$ROOT/.run"
+LOGS="$ROOT/.logs"
+
+WEB_PORT=${WEB_PORT:-3000}
+API_PORT=${API_PORT:-5000}
+ML_PORT=${ML_PORT:-5001}
+DF_PORT=${DF_PORT:-5002}
+DB_PORT=${DB_PORT:-27017}
+
+# pip needs several GB of scratch to unpack torch, and /tmp is often a small
+# tmpfs. Keep it on the same filesystem as the repo instead.
+export TMPDIR="${TMPDIR_OVERRIDE:-$ROOT/.run/tmp}"
+
+# ---------------------------------------------------------------- presentation
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  B=$'\033[1m'; DIM=$'\033[2m'; R=$'\033[0m'
+  GRN=$'\033[32m'; YEL=$'\033[33m'; RED=$'\033[31m'; CYN=$'\033[36m'
+else
+  B=""; DIM=""; R=""; GRN=""; YEL=""; RED=""; CYN=""
+fi
+
+step()  { printf '\n%s==>%s %s%s%s\n' "$CYN" "$R" "$B" "$*" "$R"; }
+info()  { printf '    %s\n' "$*"; }
+ok()    { printf '    %s✓%s %s\n' "$GRN" "$R" "$*"; }
+warn()  { printf '    %s!%s %s\n' "$YEL" "$R" "$*"; }
+fail()  { printf '    %s✗%s %s\n' "$RED" "$R" "$*"; }
+die()   { printf '\n%serror:%s %s\n\n' "$RED" "$R" "$*" >&2; exit 1; }
+
+have()  { command -v "$1" >/dev/null 2>&1; }
+port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") >/dev/null 2>&1; }
+
+# ------------------------------------------------------------- prerequisites
+check_prereqs() {
+  local bad=0
+
+  if have node; then
+    local major; major=$(node -v | sed 's/v\([0-9]*\).*/\1/')
+    if [ "$major" -ge 18 ]; then ok "node $(node -v)"; else
+      fail "node $(node -v) — version 18 or newer is required"; bad=1
+    fi
+  else
+    fail "node is not installed — https://nodejs.org (version 18+)"; bad=1
+  fi
+
+  have npm && ok "npm $(npm -v)" || { fail "npm is not installed"; bad=1; }
+
+  if have python3; then
+    local pv; pv=$(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])')
+    ok "python $pv"
+    python3 -c 'import venv' 2>/dev/null || {
+      fail "python venv module missing — install python3-venv"; bad=1; }
+  else
+    fail "python3 is not installed"; bad=1
+  fi
+
+  # A database is required, but there are three ways to get one and the script
+  # will pick whichever is available.
+  if have mongod; then ok "mongod found — a local database will be used"
+  elif have docker && docker info >/dev/null 2>&1; then ok "docker is running — a container will be used"
+  elif have docker; then warn "docker is installed but not running (sudo systemctl start docker)"
+  else info "no mongod or docker — a self-contained database will be downloaded"
+  fi
+
+  if have nvidia-smi && nvidia-smi >/dev/null 2>&1; then
+    ok "GPU: $(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)"
+  fi
+
+  return $bad
+}
+
+# ------------------------------------------------------------------ installers
+install_node_deps() {
+  if [ ! -d "$ROOT/node_modules" ]; then
+    info "installing frontend packages…"
+    npm install --no-audit --no-fund --silent || die "frontend npm install failed"
+    ok "frontend packages installed"
+  else ok "frontend packages already installed"; fi
+
+  if [ ! -d "$SERVER/node_modules" ]; then
+    info "installing API packages…"
+    # Puppeteer downloads a browser on install; if that fails the whole install
+    # aborts, so skip it and fall back to a system Chrome when generating PDFs.
+    ( cd "$SERVER" && npm install --no-audit --no-fund --silent ) \
+      || ( info "retrying without the bundled browser…" \
+           && cd "$SERVER" && PUPPETEER_SKIP_DOWNLOAD=true npm install --no-audit --no-fund --silent ) \
+      || die "API npm install failed"
+    ok "API packages installed"
+  else ok "API packages already installed"; fi
+}
+
+venv_python() { echo "$1/.venv/bin/python"; }
+
+install_ml() {
+  local py; py=$(venv_python "$ML")
+  if [ ! -x "$py" ]; then
+    info "creating the code-model environment…"
+    python3 -m venv "$ML/.venv" || die "could not create a virtualenv in $ML"
+    "$py" -m pip install -q --upgrade pip >/dev/null 2>&1
+    "$py" -m pip install -q -r "$ML/requirements.txt" || die "code-model dependencies failed to install"
+    ok "code-model environment ready"
+  else ok "code-model environment already present"; fi
+
+  if [ ! -f "$ML/vulnerability_model.pkl" ]; then
+    info "training the code classifier (a few seconds)…"
+    ( cd "$ML" && "$py" train.py >/dev/null 2>&1 ) && ok "code classifier trained" \
+      || warn "code classifier failed to train — the service will fall back to rules"
+  else ok "code classifier already trained"; fi
+}
+
+install_deepfake() {
+  local py; py=$(venv_python "$DF")
+  if [ ! -x "$py" ]; then
+    info "creating the media-model environment…"
+    python3 -m venv "$DF/.venv" || die "could not create a virtualenv in $DF"
+    "$py" -m pip install -q --upgrade pip >/dev/null 2>&1
+  fi
+
+  if ! "$py" -c 'import torch' >/dev/null 2>&1; then
+    mkdir -p "$TMPDIR"
+    local index=""
+    if have nvidia-smi && nvidia-smi >/dev/null 2>&1; then
+      index="--index-url https://download.pytorch.org/whl/cu126"
+      info "installing PyTorch with CUDA support (~3 GB, several minutes)…"
+    else
+      index="--index-url https://download.pytorch.org/whl/cpu"
+      info "installing PyTorch, CPU build (~1 GB, a few minutes)…"
+    fi
+    # shellcheck disable=SC2086
+    "$py" -m pip install -q $index torch torchvision \
+      || warn "PyTorch failed to install — media scans will use forensic signals only"
+  fi
+
+  if ! "$py" -c 'import cv2, flask' >/dev/null 2>&1; then
+    info "installing the remaining media dependencies…"
+    "$py" -m pip install -q -r "$DF/requirements.txt" \
+      || warn "some media dependencies failed to install"
+  fi
+  ok "media-model environment ready"
+
+  if [ ! -f "$DF/models/face_detection_yunet_2023mar.onnx" ]; then
+    info "fetching the face detector (230 KB)…"
+    mkdir -p "$DF/models"
+    curl -sSL --fail -o "$DF/models/face_detection_yunet_2023mar.onnx" \
+      "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx" \
+      && ok "face detector installed" \
+      || warn "face detector unavailable — whole frames will be scored instead of faces"
+  else ok "face detector already present"; fi
+
+  if [ ! -f "$DF/deepfake_model.pt" ]; then
+    warn "no trained media model — media scans will report 'inconclusive'"
+    info "  run ${B}start train${R} to train one (~1.5 GB download, 20-90 min)"
+  else
+    ok "media model present"
+  fi
+}
+
+write_env() {
+  if [ ! -f "$SERVER/.env" ]; then
+    local secret
+    secret=$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))")
+    cat > "$SERVER/.env" <<EOF
+SERVER_PORT=$API_PORT
+MONGO_URI=mongodb://127.0.0.1:$DB_PORT/securai
+JWT_SECRET=$secret
+ML_SERVICE_URL=http://localhost:$ML_PORT
+DEEPFAKE_SERVICE_URL=http://localhost:$DF_PORT
+CORS_ORIGIN=http://localhost:$WEB_PORT
+EOF
+    ok "generated server/.env with a fresh signing secret"
+  else ok "server/.env already exists"; fi
+
+  [ -f "$ROOT/.env" ] || printf 'VITE_API_URL=http://localhost:%s/api\n' "$API_PORT" > "$ROOT/.env"
+}
+
+# -------------------------------------------------------------------- database
+start_db() {
+  if port_busy "$DB_PORT"; then ok "database already running on :$DB_PORT"; return 0; fi
+
+  if have mongod; then
+    mkdir -p "$RUN/mongo-data"
+    nohup mongod --dbpath "$RUN/mongo-data" --port "$DB_PORT" --bind_ip 127.0.0.1 \
+      >"$LOGS/mongo.log" 2>&1 &
+    echo $! > "$RUN/mongo.pid"
+    ok "started local mongod (data persists in .run/mongo-data)"
+
+  elif have docker && docker info >/dev/null 2>&1; then
+    if [ -n "$(docker ps -aq -f name=^securai-mongo$)" ]; then
+      docker start securai-mongo >/dev/null
+    else
+      docker run -d --name securai-mongo -p "$DB_PORT:27017" \
+        -v securai-mongo-data:/data/db mongo:7 >/dev/null
+    fi
+    echo docker > "$RUN/mongo.mode"
+    ok "started MongoDB in Docker (data persists in a Docker volume)"
+
+  else
+    # Last resort so the stack works with no system database and no sudo.
+    if [ ! -d "$RUN/mongo-mem/node_modules" ]; then
+      info "downloading a self-contained database (first run only)…"
+      mkdir -p "$RUN/mongo-mem"
+      ( cd "$RUN/mongo-mem" && npm install --no-audit --no-fund --silent mongodb-memory-server ) \
+        || die "could not install a database. Install MongoDB or Docker and re-run."
+    fi
+    cat > "$RUN/mongo-mem/boot.js" <<EOF
+process.env.MONGOMS_DISTRO = process.env.MONGOMS_DISTRO || 'ubuntu-22.04';
+const { MongoMemoryServer } = require('mongodb-memory-server');
+MongoMemoryServer.create({ instance: { port: $DB_PORT, dbName: 'securai' } })
+  .then(() => { console.log('ready'); setInterval(() => {}, 1 << 30); })
+  .catch(e => { console.error(e.message); process.exit(1); });
+EOF
+    ( cd "$RUN/mongo-mem" && nohup node boot.js >"$LOGS/mongo.log" 2>&1 & echo $! > "$RUN/mongo.pid" )
+    warn "using an in-memory database — data is lost when you run 'start stop'"
+    info "  install MongoDB or start Docker for persistence"
+  fi
+}
+
+# -------------------------------------------------------------------- services
+start_svc() {
+  local name=$1 dir=$2 port=$3; shift 3
+  if port_busy "$port"; then ok "$name already running on :$port"; return 0; fi
+  ( cd "$dir" && nohup "$@" >"$LOGS/$name.log" 2>&1 & echo $! > "$RUN/$name.pid" )
+  ok "starting $name on :$port"
+}
+
+wait_for() {
+  local name=$1 url=$2 tries=${3:-60}
+  for _ in $(seq "$tries"); do
+    curl -fsS -o /dev/null --max-time 2 "$url" && return 0
+    sleep 1
+  done
+  return 1
+}
+
+wait_for_port() {
+  local port=$1 tries=${2:-90}
+  for _ in $(seq "$tries"); do port_busy "$port" && return 0; sleep 1; done
+  return 1
+}
+
+# ------------------------------------------------------------------- commands
+cmd_up() {
+  printf '\n%sSecurAI%s — code, URL and media risk analysis\n' "$B" "$R"
+
+  step "Checking prerequisites"
+  check_prereqs || die "install the missing prerequisites above, then run start again"
+
+  mkdir -p "$RUN" "$LOGS" "$TMPDIR"
+
+  step "Installing dependencies"
+  info "${DIM}first run takes a while; later runs skip anything already installed${R}"
+  install_node_deps
+  install_ml
+  install_deepfake
+  write_env
+
+  step "Starting services"
+  start_db
+  wait_for_port "$DB_PORT" 120 || warn "database did not come up — the API will report it as down"
+
+  start_svc ml "$ML" "$ML_PORT" env HOST=127.0.0.1 PORT="$ML_PORT" "$(venv_python "$ML")" app.py
+  start_svc deepfake "$DF" "$DF_PORT" env HOST=127.0.0.1 PORT="$DF_PORT" "$(venv_python "$DF")" app.py
+  start_svc api "$SERVER" "$API_PORT" npx ts-node src/server.ts
+  start_svc web "$ROOT" "$WEB_PORT" npm run dev
+
+  step "Waiting for everything to answer"
+  wait_for api "http://localhost:$API_PORT/api/health" 90 \
+    && ok "API is answering" || warn "API did not respond — see .logs/api.log"
+  wait_for web "http://localhost:$WEB_PORT/" 60 \
+    && ok "site is serving" || warn "frontend did not respond — see .logs/web.log"
+  wait_for ml "http://localhost:$ML_PORT/health" 30 >/dev/null && ok "code model ready" || warn "code model not answering"
+  wait_for deepfake "http://localhost:$DF_PORT/health" 60 >/dev/null && ok "media model ready" || warn "media model not answering"
+
+  install_self_quietly
+
+  local url="http://localhost:$WEB_PORT"
+  printf '\n  %s%s%s\n' "$B" "$url" "$R"
+  printf '  %sregister any email and an 8+ character password — there is no demo account%s\n' "$DIM" "$R"
+  printf '\n  %sraunak status%s  what is running     %sraunak logs%s  follow output\n' "$B" "$R" "$B" "$R"
+  printf '  %sraunak stop%s    shut it all down    %sraunak train%s  train the media model\n\n' "$B" "$R" "$B" "$R"
+
+  if have xdg-open; then (xdg-open "$url" >/dev/null 2>&1 &) ; fi
+}
+
+cmd_stop() {
+  step "Stopping services"
+  for svc in web api deepfake ml mongo; do
+    if [ -f "$RUN/$svc.pid" ]; then
+      local pid; pid=$(cat "$RUN/$svc.pid")
+      if kill -0 "$pid" 2>/dev/null; then
+        pkill -P "$pid" 2>/dev/null
+        kill "$pid" 2>/dev/null
+        ok "stopped $svc"
+      fi
+      rm -f "$RUN/$svc.pid"
+    fi
+  done
+
+  # Anything still holding a port (started by hand, or a previous session).
+  for port in $WEB_PORT $API_PORT $ML_PORT $DF_PORT; do
+    if have lsof; then
+      local pid; pid=$(lsof -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null | head -1)
+      [ -n "$pid" ] && kill "$pid" 2>/dev/null && ok "released :$port"
+    fi
+  done
+
+  if [ -f "$RUN/mongo.mode" ] && have docker; then
+    docker stop securai-mongo >/dev/null 2>&1 && ok "stopped the database container"
+    rm -f "$RUN/mongo.mode"
+  fi
+  printf '\n'
+}
+
+cmd_status() {
+  printf '\n'
+  local rows=(
+    "site|$WEB_PORT|http://localhost:$WEB_PORT/"
+    "api|$API_PORT|http://localhost:$API_PORT/api/health"
+    "code model|$ML_PORT|http://localhost:$ML_PORT/health"
+    "media model|$DF_PORT|http://localhost:$DF_PORT/health"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name port url <<< "$row"
+    if curl -fsS -o /dev/null --max-time 2 "$url"; then
+      printf '  %-13s :%-6s %sup%s\n' "$name" "$port" "$GRN" "$R"
+    else
+      printf '  %-13s :%-6s %sdown%s\n' "$name" "$port" "$RED" "$R"
+    fi
+  done
+  if port_busy "$DB_PORT"; then printf '  %-13s :%-6s %sup%s\n' "database" "$DB_PORT" "$GRN" "$R"
+  else printf '  %-13s :%-6s %sdown%s\n' "database" "$DB_PORT" "$RED" "$R"; fi
+
+  if curl -fsS --max-time 2 "http://localhost:$DF_PORT/health" 2>/dev/null | grep -q '"available": *true'; then
+    printf '\n  media model: %sloaded%s\n' "$GRN" "$R"
+  elif curl -fsS -o /dev/null --max-time 2 "http://localhost:$DF_PORT/health" 2>/dev/null; then
+    printf '\n  media model: %snot trained%s — run %sraunak train%s\n' "$YEL" "$R" "$B" "$R"
+  fi
+  printf '\n'
+}
+
+cmd_logs() {
+  mkdir -p "$LOGS"
+  local files=()
+  for f in web api ml deepfake mongo; do [ -f "$LOGS/$f.log" ] && files+=("$LOGS/$f.log"); done
+  [ ${#files[@]} -eq 0 ] && die "no logs yet — run start first"
+  tail -n 40 -F "${files[@]}"
+}
+
+cmd_train() {
+  local py; py=$(venv_python "$DF")
+  [ -x "$py" ] || die "run start first to install dependencies"
+  step "Downloading the dataset (~1.5 GB, first time only)"
+  ( cd "$DF" && "$py" download_data.py ) || die "dataset download failed"
+  step "Training the media model"
+  info "${DIM}roughly 20 minutes on a GPU, 90 on CPU${R}"
+  ( cd "$DF" && "$py" train.py "$@" ) || die "training failed"
+  ok "trained — restart with: start stop && start"
+}
+
+cmd_bench() {
+  step "Static analyzer"
+  ( cd "$SERVER" && npm run --silent bench ) || warn "analyzer benchmark failed"
+  local py; py=$(venv_python "$DF")
+  if [ -x "$py" ] && [ -f "$DF/deepfake_model.pt" ]; then
+    step "Deepfake detector"
+    ( cd "$DF" && "$py" benchmark/run.py 1000 )
+  else
+    warn "media model not trained — run start train"
+  fi
+}
+
+cmd_reset() {
+  cmd_stop
+  step "Removing installed dependencies and generated files"
+  rm -rf "$ROOT/node_modules" "$SERVER/node_modules" "$ML/.venv" "$DF/.venv" \
+         "$RUN" "$LOGS" "$ROOT/dist" "$ML/vulnerability_model.pkl"
+  ok "removed. Datasets and trained models were kept."
+  info "delete deepfake-service/data and *.pt by hand if you want those gone too"
+  printf '\n'
+}
+
+cmd_doctor() {
+  step "Prerequisites"
+  check_prereqs || true
+  step "Installed"
+  [ -d "$ROOT/node_modules" ]        && ok "frontend packages"      || warn "frontend packages missing"
+  [ -d "$SERVER/node_modules" ]      && ok "API packages"           || warn "API packages missing"
+  [ -x "$(venv_python "$ML")" ]      && ok "code-model env"         || warn "code-model env missing"
+  [ -x "$(venv_python "$DF")" ]      && ok "media-model env"        || warn "media-model env missing"
+  [ -f "$ML/vulnerability_model.pkl" ] && ok "code classifier"      || warn "code classifier not trained"
+  [ -f "$DF/deepfake_model.pt" ]     && ok "media model"            || warn "media model not trained (start train)"
+  [ -f "$DF/models/face_detection_yunet_2023mar.onnx" ] && ok "face detector" || warn "face detector missing"
+  [ -f "$SERVER/.env" ]              && ok "server/.env"            || warn "server/.env missing"
+  step "Ports"
+  for p in $WEB_PORT $API_PORT $ML_PORT $DF_PORT $DB_PORT; do
+    port_busy "$p" && info ":$p in use" || info ":$p free"
+  done
+  printf '\n'
+}
+
+# Put `start` on PATH the first time, so it works from any directory afterwards.
+install_self_quietly() {
+  local target="$HOME/.local/bin/start"
+  [ -e "$target" ] && return 0
+  mkdir -p "$HOME/.local/bin" 2>/dev/null || return 0
+  ln -sf "$ROOT/start" "$target" 2>/dev/null || return 0
+  case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ok "installed 'start' — you can now run it from anywhere" ;;
+    *) warn "installed to ~/.local/bin/start, which is not on your PATH"
+       info "  add: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;
+  esac
+}
+
+case "${1:-up}" in
+  up|"")    cmd_up ;;
+  stop|down) cmd_stop ;;
+  status)   cmd_status ;;
+  logs)     cmd_logs ;;
+  train)    shift; cmd_train "$@" ;;
+  bench)    cmd_bench ;;
+  reset)    cmd_reset ;;
+  doctor)   cmd_doctor ;;
+  -h|--help|help)
+    sed -n '3,18p' "$SELF" | sed 's/^#\{0,1\} \{0,2\}//'
+    ;;
+  *) die "unknown command '${1}'. Try: start help" ;;
+esac

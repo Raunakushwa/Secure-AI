@@ -2,10 +2,28 @@
 
 ## 🎯 Project Overview
 
-**SecurAI Analyzer** is a full-stack web security analysis platform that combines **rule-based static analysis** with **Machine Learning** to detect vulnerabilities in web applications. It can scan both URLs and source code snippets to identify security threats.
+**SecurAI Analyzer** is an **artifact risk platform**. You submit an artifact —
+source code, a URL, or an image or video — a pluggable analyzer examines it, and
+you get back a calibrated risk score, itemised evidence, a stored history and an
+exportable report.
+
+Two analyzers, addressing two different attack surfaces:
+
+| | Machine-facing | Human-facing |
+|---|---|---|
+| **Attack** | injection, misconfiguration, leaked secrets | synthetic media used for fraud and impersonation |
+| **Analyzer** | 37-rule engine + classifier | CNN + 6 forensic signals |
+| **Evidence** | line number, CWE, OWASP category, fix | frame timeline, Grad-CAM overlay, signal readings |
+
+**The thesis is the architecture, not either detector.** Both analyzers are built
+the same way — deterministic rules fused with a learned model, combined into one
+explainable score — and the platform demonstrates that the same design holds
+across two completely different media.
 
 ### Key Features
-- 🔍 **Dual Input Modes**: Scan URLs or paste code snippets
+- 🔍 **Three input modes**: URL, source code, or media upload (image/video)
+- 🎭 **Deepfake detection**: CNN + classical image forensics, with Grad-CAM
+  overlays and a per-frame timeline for video
 - 🤖 **ML-Powered Detection**: Uses trained Random Forest model for vulnerability prediction
 - 📊 **Risk Scoring**: Combines static analysis findings with ML predictions
 - 📄 **PDF Report Generation**: Downloadable security reports
@@ -19,26 +37,29 @@
 The project follows a **microservices architecture** with three main components:
 
 ```
-┌─────────────────┐
-│   React Client  │  (Port 3000)
-│   (Frontend)    │
-└────────┬────────┘
-         │ HTTP/REST
-         ▼
-┌─────────────────┐
-│  Node.js Server │  (Port 5000)
-│   (Backend)     │
-└────┬────────┬───┘
-     │        │
-     │        └──────────────┐
-     │                       │
-     ▼                       ▼
-┌──────────┐        ┌─────────────────┐
-│ MongoDB  │        │  Python Flask   │
-│ Database │        │   ML Service    │
-│          │        │   (Port 5001)   │
-└──────────┘        └─────────────────┘
+                  ┌─────────────────┐
+                  │  React Client   │  :3000
+                  └────────┬────────┘
+                           │ REST
+                  ┌────────▼────────┐
+                  │  Node / Express │  :5000
+                  │   rule engine   │
+                  └──┬───────┬────┬─┘
+          ┌──────────┘       │    └────────────┐
+          ▼                  ▼                 ▼
+    ┌───────────┐   ┌────────────────┐  ┌──────────────────┐
+    │  MongoDB  │   │  ML service    │  │ Deepfake service │
+    │           │   │  Flask  :5001  │  │ Flask+torch :5002│
+    └───────────┘   └────────────────┘  └──────────────────┘
+                     code classifier     CNN + forensics
+                     < 50 ms             0.2 s image / ~2 s video
 ```
+
+**Why the deepfake service is separate.** Torch plus OpenCV is a couple of
+gigabytes of dependencies, and a video takes seconds to minutes while the text
+service answers in under 50 ms. Sharing a process would mean one video upload
+blocking every code scan. This is the point where "microservices architecture"
+stops being a diagram and becomes a decision that can be defended.
 
 ### Component Breakdown
 
@@ -84,8 +105,16 @@ Features Extracted:
 **Training Process:**
 - Generates 124 synthetic samples (62 vulnerable, 62 safe)
 - Uses Random Forest with 100 estimators
-- Achieves ~100% accuracy on training data
 - Saves model as `vulnerability_model.pkl`
+
+> **Known limitation.** Four of the model's five features are counts of the
+> same patterns the rule engine already matches, so the model cannot detect
+> anything the rules miss. Measured behaviour: it scores a correctly
+> parameterised query at 0.87 while missing command injection (0.03), path
+> traversal (0.01), unsafe deserialisation (0.06) and SSRF (0.03). It
+> contributes 15% of the final risk score and the rule engine contributes the
+> rest. Treat it as a demonstration of the hybrid architecture, not as a
+> working vulnerability detector.
 
 #### 2. **Scan Flow with ML Integration**
 
@@ -312,15 +341,28 @@ npm run dev  # Port 3000
 - **Algorithm**: Random Forest Classifier
 - **Training Samples**: 124 (balanced)
 - **Features**: 5 per sample
-- **Accuracy**: ~100% (on synthetic data)
+- **Accuracy**: not meaningfully measurable. The 124 samples are generated from
+  ~24 hand-written strings plus 100 near-duplicates, so a random split puts
+  near-copies of every training row in the test set. The reported 100% is data
+  leakage, not performance. See `server/src/benchmark/` for how the static
+  analyzer is evaluated properly, with a held-out set.
 - **Inference Time**: <50ms per prediction
 
 ### Detection Capabilities
-- ✅ SQL Injection (SQLi)
-- ✅ Cross-Site Scripting (XSS)
-- ✅ Remote Code Execution (RCE)
-- ✅ Hardcoded Secrets
-- ✅ ML-flagged suspicious patterns
+
+37 rules, each carrying a CWE and OWASP Top 10 reference:
+
+- SQL injection — concatenation, template literals, f-strings, %-formatting, .format()
+- NoSQL injection, command injection, unsafe deserialisation
+- Path traversal, SSRF, open redirect
+- XSS — innerHTML, insertAdjacentHTML, document.write, jQuery .html(),
+  dangerouslySetInnerHTML, v-html, reflected response writes
+- Hardcoded secrets — entropy-checked, plus AWS/GitHub/Slack/Google/GitLab formats
+- Weak crypto, JWT alg:none, disabled TLS verification, debug mode, open CORS
+- ML-flagged suspicious patterns (when the model fires and no rule matches)
+
+Measured on a held-out set of 50 cases written after the rules: **100% recall,
+100% precision**. Run `npm run bench` in `server/` to reproduce.
 
 ### Risk Score Range
 - **0-30**: Low Risk
@@ -376,7 +418,9 @@ npm run dev  # Port 3000
 
 1. **ML enhances security**: Catches patterns static analysis misses
 2. **Hybrid approach**: Best of both worlds (speed + intelligence)
-3. **Production-ready**: Error handling, fallbacks, authentication
+3. **Defensive engineering**: ownership checks on every route, SSRF guards,
+   output escaping, size limits, and a benchmark that gates changes to the
+   rule engine
 4. **Scalable architecture**: Microservices can scale independently
 5. **User-friendly**: Modern UI with real-time feedback
 
@@ -430,6 +474,62 @@ export const computeRiskScore = (issues: IIssue[], mlScore: number): number => {
 ```
 
 ---
+
+## 🎭 Deepfake detection — talking points
+
+**The pipeline.** Sniff the media type from magic bytes (never the filename) →
+sample 32 frames uniformly for video → take the model region (YuNet face crop,
+whole frame if no face) → score with the CNN → run six forensic signals as
+evidence → Grad-CAM overlay.
+
+**The finding worth leading with.** The classical forensic signals score
+**AUC 0.52 on the held-out set — essentially chance.** Both classes were resized
+to 256×256 and re-saved with the *identical* JPEG quantisation table, and neither
+carries EXIF, so the metadata signal scores exactly 0.500: no information at all.
+Uniform re-encoding erases compression history, sensor noise and the JPEG grid —
+which is exactly what every platform does to every upload. That is a result, not
+a bug.
+
+**And we acted on it.** The design originally blended 0.75 model / 0.25
+forensics, on the assumption that combining two views helps. We measured the
+weight on the validation split instead of assuming it, and the assumption was
+wrong — AUC falls monotonically as the forensic weight rises:
+
+| forensic weight | 0.00 | 0.10 | 0.25 | 0.50 |
+|---|---|---|---|---|
+| fused AUC | **0.9876** | 0.9851 | 0.9830 | 0.9779 |
+
+So forensics now contribute nothing to the *score*, while remaining visible as
+evidence a human can check — and a *decisive* signal (metadata naming a
+generation tool) can still override the model outright. A signal that is
+uninformative on average can still be conclusive when it fires.
+
+**The bug worth talking about.** At one point the system benchmarked at 0.976
+AUC while calling real photographs manipulated with 0.997 confidence. Training
+fed the model whole images; the service fed it a face crop. Same weights,
+different input distribution — and no metric could catch it, because the
+benchmark shared the training pipeline's preprocessing rather than the
+service's. One shared function (`detector/preprocess.py`) now governs training,
+benchmark and serving. **A benchmark that does not mirror production can certify
+a broken product.**
+
+**Evaluation discipline.** Train, validation and test are three physically
+separate files. The test shard is read once, at the end, with the threshold
+already fixed on validation. Split frames randomly instead and frames of the same
+face land on both sides — the same leakage that made the original code model
+report 100% accuracy.
+
+**What the numbers do not show.** This dataset is fully synthesised faces, not
+face swaps. A high score says the model separates StyleGAN output from
+photographs; it says nothing about face-swap deepfakes, wild video compression,
+or generators newer than the training data. The honest next step is
+cross-dataset evaluation on Celeb-DF or FaceForensics++, where published
+detectors routinely fall from ~95% to 65–75% AUC.
+
+**Ethics.** Uploads are held in memory and never written to disk. Every verdict
+is hedged and every report says a detector output is an indicator for human
+review, never proof. A false accusation is far more damaging than a missed fake,
+and the thresholds lean toward "inconclusive" accordingly.
 
 ## 🎯 Conclusion
 

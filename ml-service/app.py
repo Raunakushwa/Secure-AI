@@ -1,11 +1,16 @@
-from flask import Flask, request, jsonify
-from flask_cors import CORS
-import joblib
 import os
 import re
 
+import joblib
+from flask import Flask, request, jsonify
+from flask_cors import CORS
+
 app = Flask(__name__)
-CORS(app)
+# Only the API server calls this service; it is not a public endpoint.
+CORS(app, origins=os.environ.get('CORS_ORIGINS', 'http://localhost:5000').split(','))
+
+# Reject oversized payloads rather than reading them into memory.
+app.config['MAX_CONTENT_LENGTH'] = int(os.environ.get('MAX_CONTENT_BYTES', 1024 * 1024))
 
 # Load the trained model
 MODEL_PATH = 'vulnerability_model.pkl'
@@ -107,4 +112,11 @@ def health():
 if __name__ == '__main__':
     load_model()
     port = int(os.environ.get('PORT', 5001))
-    app.run(host='0.0.0.0', port=port, debug=True)
+    # debug=True exposes the Werkzeug interactive debugger, which allows
+    # arbitrary code execution to anyone who can reach the port. Binding to
+    # 0.0.0.0 made that reachable from the whole network. (F-07)
+    host = os.environ.get('HOST', '127.0.0.1')
+    debug = os.environ.get('FLASK_DEBUG', '').lower() in ('1', 'true', 'yes')
+    if debug:
+        print('WARNING: debug mode is on. Never do this on a reachable interface.')
+    app.run(host=host, port=port, debug=debug)
