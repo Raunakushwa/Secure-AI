@@ -1,83 +1,154 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
-import { Shield, LayoutDashboard, LogOut, Activity, Lock, Terminal } from 'lucide-react';
+import { LayoutGrid, LogOut, Activity, Database, Cpu, ScanFace, ShieldHalf } from 'lucide-react';
 import { useAuth } from '../App';
+import { fetchHealth, USE_MOCKS } from '../services/api';
+import { HealthReport, ServiceState } from '../types';
+
+/**
+ * A status row that tells the truth.
+ *
+ * The dot is not the only signal — the word beside it says the same thing — so
+ * the state survives colour blindness and a greyscale print of the report.
+ */
+const StatusRow: React.FC<{ icon: React.ReactNode; label: string; state?: ServiceState }> = ({
+  icon,
+  label,
+  state,
+}) => {
+  const unknown = state === undefined;
+  const up = state?.up;
+  return (
+    <div className="flex items-center justify-between gap-3 py-1.5 group" title={state?.detail}>
+      <span className="flex items-center gap-2.5 text-sm text-ink-3 group-hover:text-ink-2 transition-colors">
+        <span className="text-ink-3/70">{icon}</span>
+        {label}
+      </span>
+      <span className="flex items-center gap-1.5">
+        <span
+          className={`h-1.5 w-1.5 rounded-full ${
+            unknown ? 'bg-ink-3/40' : up ? 'bg-ok' : 'bg-crit'
+          }`}
+        />
+        <span
+          className={`font-mono text-2xs uppercase tracking-[0.1em] ${
+            unknown ? 'text-ink-3/60' : up ? 'text-ok' : 'text-crit'
+          }`}
+        >
+          {unknown ? '····' : up ? 'up' : 'down'}
+        </span>
+      </span>
+    </div>
+  );
+};
 
 const Layout: React.FC = () => {
   const { logout, user } = useAuth();
   const location = useLocation();
+  const [health, setHealth] = useState<HealthReport | null>(null);
 
-  const isActive = (path: string) => location.pathname === path;
+  useEffect(() => {
+    let alive = true;
+    const load = () => fetchHealth().then((h) => alive && setHealth(h));
+    load();
+    const t = setInterval(load, 15000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, []);
+
+  const onDashboard = location.pathname === '/';
+  const s = health?.services;
 
   return (
-    <div className="flex h-screen bg-cyber-900 text-slate-100 font-mono overflow-hidden selection:bg-cyber-500 selection:text-black">
-      {/* Background Grid Effect */}
-      <div className="absolute inset-0 bg-grid-pattern pointer-events-none opacity-50 z-0"></div>
-
-      {/* Sidebar */}
-      <aside className="relative z-10 w-64 bg-cyber-800/80 backdrop-blur-md border-r border-cyber-700 flex flex-col shadow-[0_0_15px_rgba(0,0,0,0.5)]">
-        <div className="p-6 flex items-center space-x-3 border-b border-cyber-700 bg-cyber-900/50">
-          <div className="relative">
-            <Shield className="w-8 h-8 text-cyber-500" />
-            <div className="absolute inset-0 bg-cyber-500 blur-lg opacity-20"></div>
-          </div>
-          <span className="text-xl font-bold tracking-tight text-white">Secur<span className="text-cyber-500">AI</span></span>
+    <div className="min-h-screen bg-ground text-ink flex">
+      {/* ----------------------------------------------------------- sidebar */}
+      <aside className="hidden md:flex w-[248px] shrink-0 flex-col border-r border-line bg-panel/60 sticky top-0 h-screen">
+        <div className="px-5 h-16 flex items-center gap-2.5 border-b border-line">
+          <ShieldHalf className="w-[18px] h-[18px] text-ink" strokeWidth={1.75} />
+          <span className="text-[15px] font-semibold tracking-tight">
+            Secur<span className="text-ink-3">AI</span>
+          </span>
         </div>
 
-        <nav className="flex-1 p-4 space-y-2">
+        <nav className="p-3">
           <Link
             to="/"
-            className={`group flex items-center space-x-3 px-4 py-3 rounded-lg transition-all border border-transparent ${
-              isActive('/') 
-                ? 'bg-cyber-500/10 text-cyber-400 border-cyber-500/20 shadow-[0_0_10px_rgba(34,211,238,0.1)]' 
-                : 'text-slate-400 hover:bg-cyber-700/50 hover:text-cyber-400'
+            aria-current={onDashboard ? 'page' : undefined}
+            className={`flex items-center gap-2.5 px-3 py-2 rounded text-sm transition-colors ${
+              onDashboard
+                ? 'bg-raised text-ink border border-line'
+                : 'text-ink-3 hover:text-ink hover:bg-raised/60 border border-transparent'
             }`}
           >
-            <LayoutDashboard className="w-5 h-5 group-hover:scale-110 transition-transform" />
-            <span>Command Center</span>
+            <LayoutGrid className="w-4 h-4" strokeWidth={1.75} />
+            Console
           </Link>
-          
-          <div className="mt-8 px-4">
-            <p className="text-xs font-bold text-slate-600 uppercase tracking-widest mb-4">System Status</p>
-            <div className="space-y-3">
-                <div className="flex items-center justify-between text-xs text-slate-400">
-                    <span className="flex items-center gap-2"><Activity className="w-3 h-3 text-green-500" /> API Gateway</span>
-                    <span className="text-green-500">ONLINE</span>
-                </div>
-                <div className="flex items-center justify-between text-xs text-slate-400">
-                    <span className="flex items-center gap-2"><Terminal className="w-3 h-3 text-green-500" /> ML Engine</span>
-                    <span className="text-green-500">READY</span>
-                </div>
-                <div className="flex items-center justify-between text-xs text-slate-400">
-                    <span className="flex items-center gap-2"><Lock className="w-3 h-3 text-cyber-500" /> Encryption</span>
-                    <span className="text-cyber-500">AES-256</span>
-                </div>
-            </div>
-          </div>
         </nav>
 
-        <div className="p-4 border-t border-cyber-700 bg-cyber-900/30">
-          <div className="flex items-center space-x-3 px-4 py-2 mb-4 border border-cyber-700 rounded bg-cyber-900">
-             <div className="w-8 h-8 rounded bg-cyber-800 flex items-center justify-center text-xs font-bold text-cyber-400 border border-cyber-700">
-                {user?.email?.[0].toUpperCase()}
-             </div>
-             <div className="overflow-hidden">
-                 <p className="text-sm font-medium truncate text-cyber-100">{user?.email}</p>
-                 <p className="text-[10px] text-cyber-500 uppercase tracking-wider">Operator</p>
-             </div>
+        <div className="px-5 pt-4 mt-1 border-t border-line">
+          <p className="label mb-1">Services</p>
+          <StatusRow icon={<Activity className="w-3.5 h-3.5" strokeWidth={1.75} />} label="API" state={s?.api} />
+          <StatusRow icon={<Database className="w-3.5 h-3.5" strokeWidth={1.75} />} label="Database" state={s?.database} />
+          <StatusRow icon={<Cpu className="w-3.5 h-3.5" strokeWidth={1.75} />} label="Code model" state={s?.mlService} />
+          <StatusRow icon={<ScanFace className="w-3.5 h-3.5" strokeWidth={1.75} />} label="Media model" state={s?.deepfakeService} />
+
+          {s?.deepfakeService?.detail && (
+            <p className="mt-2 text-2xs text-ink-3/80 leading-relaxed font-mono">
+              {s.deepfakeService.detail}
+            </p>
+          )}
+        </div>
+
+        {USE_MOCKS && (
+          <div className="mx-5 mt-4 rounded border border-high/40 bg-high/10 px-3 py-2">
+            <p className="text-2xs text-high leading-relaxed">
+              Demo mode — every figure on screen is fabricated.
+            </p>
+          </div>
+        )}
+
+        <div className="mt-auto p-3 border-t border-line">
+          <div className="flex items-center gap-2.5 px-2 py-2">
+            <div className="w-7 h-7 rounded bg-raised border border-line grid place-items-center font-mono text-xs text-ink-2">
+              {user?.email?.[0]?.toUpperCase() ?? '?'}
+            </div>
+            <p className="text-xs text-ink-2 truncate flex-1" title={user?.email}>
+              {user?.email}
+            </p>
           </div>
           <button
             onClick={logout}
-            className="w-full flex items-center justify-center space-x-2 p-2 rounded hover:bg-red-500/10 hover:text-red-500 text-slate-400 transition-all border border-transparent hover:border-red-500/20"
+            className="w-full mt-1 flex items-center gap-2.5 px-3 py-2 rounded text-sm text-ink-3
+                       hover:text-crit hover:bg-crit/10 transition-colors"
           >
-            <LogOut className="w-4 h-4" />
-            <span className="text-sm">Disconnect</span>
+            <LogOut className="w-4 h-4" strokeWidth={1.75} />
+            Sign out
           </button>
         </div>
       </aside>
 
-      {/* Main Content */}
-      <main className="relative z-10 flex-1 overflow-y-auto p-8">
+      {/* -------------------------------------------------------- mobile bar */}
+      <header className="md:hidden fixed inset-x-0 top-0 z-20 h-14 px-4 flex items-center justify-between border-b border-line bg-panel/90 backdrop-blur">
+        <Link to="/" className="flex items-center gap-2">
+          <ShieldHalf className="w-[18px] h-[18px]" strokeWidth={1.75} />
+          <span className="font-semibold tracking-tight">
+            Secur<span className="text-ink-3">AI</span>
+          </span>
+        </Link>
+        <div className="flex items-center gap-3">
+          <span className="flex items-center gap-1.5">
+            <span className={`h-1.5 w-1.5 rounded-full ${health?.status === 'ok' ? 'bg-ok' : 'bg-high'}`} />
+            <span className="label">{health?.status ?? '····'}</span>
+          </span>
+          <button onClick={logout} className="btn-quiet" aria-label="Sign out">
+            <LogOut className="w-4 h-4" strokeWidth={1.75} />
+          </button>
+        </div>
+      </header>
+
+      <main className="flex-1 min-w-0 pt-14 md:pt-0">
         <Outlet />
       </main>
     </div>

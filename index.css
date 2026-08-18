@@ -1,0 +1,141 @@
+/* Self-hosted so the interface cannot lose its typography to a dead network. */
+@import '@fontsource-variable/ibm-plex-sans/index.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+@import '@fontsource/ibm-plex-mono/600.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    scrollbar-color: theme('colors.line-strong') theme('colors.ground');
+  }
+
+  body {
+    @apply bg-ground text-ink font-sans text-base antialiased;
+    font-synthesis-weight: none;
+  }
+
+  /* Digits that line up in columns, everywhere. A console is read by comparing
+     numbers down a column, not by reading them as words. */
+  .tabular,
+  th,
+  td,
+  time {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* One visible focus treatment for the whole app. */
+  :where(a, button, input, textarea, select, [tabindex]):focus-visible {
+    @apply outline-none ring-2 ring-ink/70 ring-offset-2 ring-offset-ground rounded-sm;
+  }
+
+  ::selection {
+    background: theme('colors.ink');
+    color: theme('colors.ground');
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: theme('colors.ground');
+  }
+  ::-webkit-scrollbar-thumb {
+    background: theme('colors.line-strong');
+    border: 3px solid theme('colors.ground');
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: theme('colors.ink-3');
+  }
+}
+
+@layer components {
+  /* ---------------------------------------------------------------- surfaces */
+  .panel {
+    @apply bg-panel border border-line rounded-lg;
+  }
+
+  .panel-head {
+    @apply flex items-baseline justify-between gap-4 px-5 py-3.5 border-b border-line;
+  }
+
+  /* ------------------------------------------------------------------- type */
+  /* Small uppercase label. Used for field names and column heads only — never
+     for body copy, which is what made the old interface shout. */
+  .label {
+    @apply font-mono text-2xs uppercase tracking-[0.12em] text-ink-3;
+  }
+
+  .num {
+    @apply font-mono tabular-nums;
+  }
+
+  /* ---------------------------------------------------------------- controls */
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded font-medium
+           transition-colors duration-150 disabled:opacity-40 disabled:cursor-not-allowed
+           text-sm px-4 py-2;
+  }
+
+  /* Primary action is light-on-dark: the highest-contrast thing available
+     without spending a colour that severity needs. */
+  .btn-primary {
+    @apply btn bg-ink text-ground hover:bg-white;
+  }
+
+  .btn-ghost {
+    @apply btn border border-line text-ink-2 hover:text-ink hover:border-line-strong hover:bg-raised;
+  }
+
+  .btn-quiet {
+    @apply btn text-ink-3 hover:text-ink px-2;
+  }
+
+  .field {
+    @apply w-full bg-inset border border-line rounded px-3 py-2.5 text-ink
+           placeholder:text-ink-3/70 transition-colors
+           hover:border-line-strong focus:border-ink-3 focus:outline-none
+           focus-visible:ring-0;
+  }
+
+  /* ------------------------------------------------------------------ chips */
+  .chip {
+    @apply inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5
+           font-mono text-2xs uppercase tracking-[0.1em];
+  }
+
+  .chip-neutral {
+    @apply chip border-line text-ink-3;
+  }
+
+  /* ------------------------------------------------------------------ misc */
+  .hairline {
+    @apply border-t border-line;
+  }
+
+  /* Indeterminate progress: a travelling sweep rather than a pulsing glow. */
+  .sweep-track {
+    @apply relative overflow-hidden bg-inset;
+  }
+  .sweep-track::after {
+    content: '';
+    @apply absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-ink-3/50 to-transparent animate-sweep;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

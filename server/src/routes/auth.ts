@@ -2,40 +2,87 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import User from '../models/User';
+import { config } from '../config';
+import { authenticateToken, AuthRequest } from '../middleware/authMiddleware';
 
 const router = express.Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'secret_dev_key';
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const MIN_PASSWORD = 8;
+
+function validate(email: unknown, password: unknown): string | null {
+  if (typeof email !== 'string' || !EMAIL.test(email.trim())) {
+    return 'Enter a valid email address.';
+  }
+  if (typeof password !== 'string' || password.length < MIN_PASSWORD) {
+    return `Password must be at least ${MIN_PASSWORD} characters.`;
+  }
+  return null;
+}
+
+const issueToken = (user: { _id: unknown; email: string }) =>
+  jwt.sign({ userId: String(user._id), email: user.email }, config.jwtSecret, {
+    algorithm: 'HS256',
+    expiresIn: config.jwtExpiresIn,
+  } as jwt.SignOptions);
 
 router.post('/register', async (req, res) => {
   try {
-    const { email, password } = req.body;
-    const existingUser = await User.findOne({ email });
-    if (existingUser) return res.status(400).json({ message: 'User exists' });
+    const { email, password } = req.body ?? {};
+    const problem = validate(email, password);
+    if (problem) return res.status(400).json({ error: problem });
 
-    const hashedPassword = await bcrypt.hash(password, 10);
-    const newUser = new User({ email, passwordHash: hashedPassword });
-    await newUser.save();
+    const normalised = String(email).trim().toLowerCase();
+    if (await User.findOne({ email: normalised })) {
+      return res.status(409).json({ error: 'An account with that email already exists.' });
+    }
 
-    res.status(201).json({ message: 'User created' });
+    const user = new User({
+      email: normalised,
+      passwordHash: await bcrypt.hash(String(password), 12),
+    });
+    await user.save();
+
+    return res.status(201).json({
+      token: issueToken(user),
+      user: { _id: user._id, email: user.email },
+    });
   } catch (err) {
-    res.status(500).json({ error: 'Server error' });
+    console.error('[auth] register failed:', err);
+    return res.status(500).json({ error: 'Could not create the account. Try again.' });
   }
 });
 
 router.post('/login', async (req, res) => {
   try {
-    const { email, password } = req.body;
-    const user = await User.findOne({ email });
-    if (!user) return res.status(400).json({ message: 'Invalid credentials' });
+    const { email, password } = req.body ?? {};
+    if (typeof email !== 'string' || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Email and password are required.' });
+    }
 
-    const isMatch = await bcrypt.compare(password, user.passwordHash);
-    if (!isMatch) return res.status(400).json({ message: 'Invalid credentials' });
+    const user = await User.findOne({ email: email.trim().toLowerCase() });
+    // Compare against a dummy hash when the user is absent so both paths take
+    // the same time and the response cannot be used to enumerate accounts.
+    const hash = user?.passwordHash ?? '$2a$12$invalidinvalidinvalidinvalidinvalidinvalidinvalidinvalidin';
+    const ok = await bcrypt.compare(password, hash);
 
-    const token = jwt.sign({ userId: user._id, email: user.email }, JWT_SECRET, { expiresIn: '1h' });
-    res.json({ token, user: { _id: user._id, email: user.email } });
+    if (!user || !ok) {
+      return res.status(401).json({ error: 'Incorrect email or password.' });
+    }
+
+    return res.json({
+      token: issueToken(user),
+      user: { _id: user._id, email: user.email },
+    });
   } catch (err) {
-    res.status(500).json({ error: 'Server error' });
+    console.error('[auth] login failed:', err);
+    return res.status(500).json({ error: 'Could not sign you in. Try again.' });
   }
+});
+
+router.get('/me', authenticateToken as express.RequestHandler, (req, res) => {
+  const user = (req as AuthRequest).user!;
+  res.json({ user: { _id: user.userId, email: user.email } });
 });
 
 export default router;

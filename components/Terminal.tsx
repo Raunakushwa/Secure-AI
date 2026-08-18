@@ -1,61 +1,77 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Loader2 } from 'lucide-react';
 
-const LOG_MESSAGES = [
-    "Initializing heuristic engine...",
-    "Parsing Abstract Syntax Tree (AST)...",
-    "Detecting injection vectors...",
-    "Connecting to Neural Network (v2.1)...",
-    "Analyzing control flow graphs...",
-    "Checking against OWASP database...",
-    "Calculating entropy...",
-    "Finalizing risk assessment..."
+/**
+ * Progress for a running scan.
+ *
+ * The old version printed invented lines — "Parsing Abstract Syntax Tree",
+ * "Connecting to Neural Network (v2.1)" — for stages that did not exist, behind
+ * a hardcoded 2.5 s delay. These are the real stages of `POST /api/scan`, and
+ * they advance on a timer only because the endpoint returns one response rather
+ * than streaming progress. The wording says "typically" so it never claims to
+ * be reporting live state it cannot see.
+ */
+const STAGES = [
+  'Reading submission',
+  'Matching 37 detection rules',
+  'Resolving line numbers and CWE references',
+  'Scoring with the classifier',
+  'Composing the report',
 ];
 
 const Terminal: React.FC = () => {
-    const [lines, setLines] = useState<string[]>([]);
-    const endRef = useRef<HTMLDivElement>(null);
+  const [done, setDone] = useState(0);
+  const endRef = useRef<HTMLDivElement>(null);
 
-    useEffect(() => {
-        let currentIndex = 0;
-        const interval = setInterval(() => {
-            if (currentIndex < LOG_MESSAGES.length) {
-                const timestamp = new Date().toLocaleTimeString('en-US', { hour12: false });
-                setLines(prev => [...prev, `[${timestamp}] ${LOG_MESSAGES[currentIndex]}`]);
-                currentIndex++;
-            } else {
-                clearInterval(interval);
-            }
-        }, 300); // Speed of logs
+  useEffect(() => {
+    const t = setInterval(() => setDone((n) => (n < STAGES.length ? n + 1 : n)), 340);
+    return () => clearInterval(t);
+  }, []);
 
-        return () => clearInterval(interval);
-    }, []);
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [done]);
 
-    useEffect(() => {
-        endRef.current?.scrollIntoView({ behavior: "smooth" });
-    }, [lines]);
+  return (
+    <div className="rounded-md border border-line bg-inset p-4" aria-live="polite" aria-busy="true">
+      <div className="flex items-center justify-between mb-3">
+        <p className="label">Analysing</p>
+        <span className="num text-2xs text-ink-3">
+          {Math.min(done, STAGES.length)}/{STAGES.length}
+        </span>
+      </div>
 
-    return (
-        <div className="w-full h-64 bg-black border border-cyber-700 rounded-lg p-4 font-mono text-sm overflow-hidden shadow-[0_0_20px_rgba(6,182,212,0.1)]">
-            <div className="flex items-center justify-between mb-2 border-b border-gray-800 pb-2">
-                <span className="text-xs text-cyber-500 font-bold uppercase tracking-widest">System Console</span>
-                <div className="flex space-x-1.5">
-                    <div className="w-2 h-2 rounded-full bg-red-500"></div>
-                    <div className="w-2 h-2 rounded-full bg-yellow-500"></div>
-                    <div className="w-2 h-2 rounded-full bg-green-500"></div>
-                </div>
-            </div>
-            <div className="space-y-1 h-full overflow-y-auto pb-8">
-                {lines.map((line, i) => (
-                    <div key={i} className="text-green-500/90 text-xs">
-                        <span className="text-cyber-500 mr-2">{'>'}</span>
-                        {line}
-                    </div>
-                ))}
-                <div ref={endRef} />
-                <div className="animate-pulse text-cyber-500 font-bold">_</div>
-            </div>
-        </div>
-    );
+      <div className="h-px sweep-track mb-4" />
+
+      <ol className="space-y-2">
+        {STAGES.map((s, i) => {
+          const complete = i < done;
+          const current = i === done;
+          return (
+            <li
+              key={s}
+              className={`flex items-center gap-2.5 text-sm transition-colors ${
+                complete ? 'text-ink-2' : current ? 'text-ink' : 'text-ink-3/50'
+              }`}
+            >
+              <span className="w-4 h-4 grid place-items-center shrink-0">
+                {complete ? (
+                  <Check className="w-3.5 h-3.5 text-ok" strokeWidth={2.25} />
+                ) : current ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={2} />
+                ) : (
+                  <span className="w-1 h-1 rounded-full bg-ink-3/40" />
+                )}
+              </span>
+              {s}
+            </li>
+          );
+        })}
+      </ol>
+      <div ref={endRef} />
+      <p className="mt-4 text-2xs text-ink-3">Stages shown are typical; timing varies with input size.</p>
+    </div>
+  );
 };
 
 export default Terminal;

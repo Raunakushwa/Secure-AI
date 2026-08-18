@@ -1,184 +1,179 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { RefreshCw, AlertCircle, ShieldCheck, ShieldAlert, Layers, Clock } from 'lucide-react';
 import ScanForm from '../components/ScanForm';
 import ScanList from '../components/ScanList';
-import { fetchScans } from '../services/api';
+import { fetchScans, ApiError } from '../services/api';
 import { ScanResult } from '../types';
-import { Radar, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, ResponsiveContainer, Tooltip } from 'recharts';
-import { Activity, ShieldCheck, AlertTriangle, Radio } from 'lucide-react';
 
-// Mock Threat Data
-const THREAT_FEED = [
-    { id: 1, text: "SQL Injection attempt blocked from IP 192.168.1.42", type: "blocked" },
-    { id: 2, text: "New CVE-2024-8932 detected in npm package 'express-body'", type: "warn" },
-    { id: 3, text: "Malicious payload signature matched: 'UNION SELECT'", type: "critical" },
-    { id: 4, text: "Brute force attack detected on port 22", type: "blocked" },
-    { id: 5, text: "XSS payload sanitized in /api/comments", type: "info" },
-];
+/** A single figure with its unit and a one-line reading of what it means. */
+const Stat: React.FC<{
+  icon: React.ElementType;
+  label: string;
+  value: React.ReactNode;
+  unit?: string;
+  note?: string;
+  tone?: 'neutral' | 'crit' | 'ok';
+}> = ({ icon: Icon, label, value, unit, note, tone = 'neutral' }) => (
+  <div className="panel p-4">
+    <div className="flex items-center gap-2 mb-3">
+      <Icon className="w-3.5 h-3.5 text-ink-3" strokeWidth={1.75} />
+      <span className="label">{label}</span>
+    </div>
+    <p className="flex items-baseline gap-1.5">
+      <span
+        className={`num text-2xl font-semibold ${
+          tone === 'crit' ? 'text-crit' : tone === 'ok' ? 'text-ok' : 'text-ink'
+        }`}
+      >
+        {value}
+      </span>
+      {unit && <span className="text-2xs text-ink-3">{unit}</span>}
+    </p>
+    {note && <p className="mt-1 text-2xs text-ink-3 leading-relaxed">{note}</p>}
+  </div>
+);
 
 const Dashboard: React.FC = () => {
   const [scans, setScans] = useState<ScanResult[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState('');
 
-  const loadScans = async () => {
-    setLoading(true);
+  const load = async (quiet = false) => {
+    quiet ? setRefreshing(true) : setLoading(true);
+    setError('');
     try {
-      const data = await fetchScans();
-      setScans(data);
+      setScans(await fetchScans());
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Could not load your scans.');
+      setScans([]);
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
   useEffect(() => {
-    loadScans();
+    load();
   }, []);
 
-  // Process data for Radar Chart
-  const vulnCounts = { SQLi: 0, XSS: 0, CSRF: 0, RCE: 0, Auth: 0, Secrets: 0 };
-  scans.forEach(scan => {
-      scan.issues.forEach(issue => {
-          const type = issue.type.split(' ')[0] || 'General';
-          // @ts-ignore
-          if (vulnCounts[type] !== undefined) vulnCounts[type]++;
-          else vulnCounts['Auth']++; // Fallback bucket
-      });
-  });
-
-  const radarData = Object.keys(vulnCounts).map(key => ({
-      subject: key,
-      // @ts-ignore
-      A: vulnCounts[key],
-      fullMark: 20,
-  }));
+  const stats = useMemo(() => {
+    const findings = scans.reduce((a, s) => a + s.issues.length, 0);
+    const high = scans.reduce((a, s) => a + s.issues.filter((i) => i.severity === 'High').length, 0);
+    const worst = scans.reduce((a, s) => Math.max(a, s.riskScore), 0);
+    const categories = new Set(
+      scans.filter((s) => s.scanType !== 'media').flatMap((s) => s.issues.map((i) => i.type))
+    );
+    return { findings, high, worst, categories: categories.size };
+  }, [scans]);
 
   return (
-    <div className="max-w-7xl mx-auto space-y-8">
-      <div className="flex justify-between items-end border-b border-cyber-700 pb-4">
+    <div className="mx-auto max-w-6xl px-5 sm:px-8 py-8 sm:py-10">
+      <header className="flex flex-wrap items-end justify-between gap-4 pb-6 mb-8 border-b border-line">
         <div>
-            <h1 className="text-3xl font-bold text-white mb-2 tracking-tight">Command Center</h1>
-            <p className="text-cyber-400 font-mono text-sm">System Ready. Monitoring Active.</p>
+          <h1 className="text-2xl font-semibold tracking-tight">Console</h1>
+          <p className="mt-1 text-sm text-ink-3">
+            {loading
+              ? 'Loading…'
+              : scans.length === 0
+                ? 'Nothing scanned yet.'
+                : `${scans.length} scan${scans.length === 1 ? '' : 's'} · ${stats.findings} finding${
+                    stats.findings === 1 ? '' : 's'
+                  }`}
+          </p>
         </div>
-        <div className="flex items-center space-x-2 text-xs font-mono text-slate-500">
-            <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500"></span>
-            </span>
-            <span>LIVE CONNECTION</span>
-        </div>
-      </div>
+        <button
+          onClick={() => load(true)}
+          disabled={refreshing}
+          className="btn-ghost"
+          aria-label="Refresh scans"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} strokeWidth={1.75} />
+          Refresh
+        </button>
+      </header>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        {/* Left Column: Input */}
-        <div className="lg:col-span-7">
-            <ScanForm onScanStart={() => {}} onScanComplete={loadScans} />
-            
-            <div className="mb-4 flex items-center justify-between">
-                <h2 className="text-lg font-bold text-white flex items-center gap-2">
-                    <Radio className="w-5 h-5 text-cyber-500" />
-                    Recent Operations
-                </h2>
-                <button onClick={loadScans} className="text-xs text-cyber-400 hover:text-white uppercase font-bold tracking-wider">Refetch Data</button>
+      <div className="grid lg:grid-cols-[minmax(0,1fr)_300px] gap-8 items-start">
+        <div className="space-y-8 min-w-0">
+          <ScanForm onScanStart={() => {}} onScanComplete={() => load(true)} />
+
+          <section>
+            <div className="flex items-baseline justify-between gap-4 mb-3">
+              <h2 className="text-lg font-semibold tracking-tight">History</h2>
+              {scans.length > 0 && (
+                <span className="text-2xs text-ink-3">newest first</span>
+              )}
             </div>
-            {loading ? (
-                <div className="space-y-4">
-                    {[1,2,3].map(i => <div key={i} className="h-16 bg-cyber-800 rounded animate-pulse" />)}
-                </div>
-            ) : (
-                <ScanList scans={scans} />
+
+            {error && (
+              <p role="alert" className="mb-3 flex items-start gap-2 text-sm text-crit">
+                <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" strokeWidth={1.75} />
+                {error}
+              </p>
             )}
-        </div>
-        
-        {/* Right Column: Intelligence */}
-        <div className="lg:col-span-5 space-y-6">
-            
-            {/* Stats Grid */}
-            <div className="grid grid-cols-2 gap-4">
-                <div className="bg-cyber-800/50 border border-cyber-700 p-4 rounded-lg">
-                    <div className="flex justify-between items-start mb-2">
-                        <ShieldCheck className="w-6 h-6 text-green-500" />
-                        <span className="text-xs text-slate-500">AVG SCORE</span>
-                    </div>
-                    <div className="text-3xl font-bold text-white">
-                        {scans.length ? Math.round(scans.reduce((a, b) => a + b.riskScore, 0) / scans.length) : 0}
-                    </div>
-                    <div className="w-full bg-cyber-900 h-1 mt-2 rounded-full overflow-hidden">
-                        <div className="bg-green-500 h-full" style={{width: '75%'}}></div>
-                    </div>
-                </div>
-                <div className="bg-cyber-800/50 border border-cyber-700 p-4 rounded-lg">
-                    <div className="flex justify-between items-start mb-2">
-                        <AlertTriangle className="w-6 h-6 text-cyber-500" />
-                        <span className="text-xs text-slate-500">THREATS</span>
-                    </div>
-                    <div className="text-3xl font-bold text-white">
-                        {scans.reduce((acc, s) => acc + s.issues.length, 0)}
-                    </div>
-                     <div className="w-full bg-cyber-900 h-1 mt-2 rounded-full overflow-hidden">
-                        <div className="bg-cyber-500 h-full" style={{width: '45%'}}></div>
-                    </div>
-                </div>
-            </div>
 
-            {/* Attack Surface Chart */}
-            <div className="bg-cyber-800/50 border border-cyber-700 rounded-xl p-6 shadow-lg min-h-[300px]">
-                <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest mb-4 flex items-center gap-2">
-                    <Activity className="w-4 h-4" />
-                    Vulnerability Heatmap
-                </h3>
-                <div className="h-64 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                        <RadarChart cx="50%" cy="50%" outerRadius="80%" data={radarData}>
-                            <PolarGrid stroke="#334155" />
-                            <PolarAngleAxis dataKey="subject" tick={{ fill: '#94a3b8', fontSize: 12 }} />
-                            <PolarRadiusAxis angle={30} domain={[0, 'auto']} tick={false} axisLine={false} />
-                            <Radar
-                                name="Vulnerabilities"
-                                dataKey="A"
-                                stroke="#06b6d4"
-                                strokeWidth={2}
-                                fill="#06b6d4"
-                                fillOpacity={0.3}
-                            />
-                            <Tooltip 
-                                contentStyle={{ backgroundColor: '#0f172a', borderColor: '#1e293b', color: '#f8fafc' }}
-                                itemStyle={{ color: '#22d3ee' }}
-                            />
-                        </RadarChart>
-                    </ResponsiveContainer>
-                </div>
-            </div>
-
-            {/* Live Threat Feed */}
-            <div className="bg-black border border-cyber-700 rounded-xl p-4 shadow-lg overflow-hidden">
-                <h3 className="text-xs font-bold text-red-500 uppercase tracking-widest mb-3 flex items-center gap-2">
-                    <span className="animate-pulse w-2 h-2 rounded-full bg-red-500"></span>
-                    Global Threat Intelligence
-                </h3>
-                <div className="space-y-3 font-mono text-xs h-48 overflow-y-hidden relative">
-                    {/* Gradient overlay for fade effect */}
-                    <div className="absolute bottom-0 left-0 right-0 h-12 bg-gradient-to-t from-black to-transparent pointer-events-none z-10"></div>
-                    
-                    {THREAT_FEED.map((feed, i) => (
-                        <div key={feed.id} className="flex gap-2 opacity-80 hover:opacity-100 transition-opacity">
-                            <span className="text-slate-500">[{new Date().toLocaleTimeString()}]</span>
-                            <span className={`${
-                                feed.type === 'critical' ? 'text-red-400' : 
-                                feed.type === 'blocked' ? 'text-green-400' : 'text-cyber-400'
-                            }`}>
-                                {feed.text}
-                            </span>
-                        </div>
-                    ))}
-                    {/* Repeat for scrolling effect visual */}
-                     {THREAT_FEED.map((feed, i) => (
-                        <div key={`dup-${feed.id}`} className="flex gap-2 opacity-50">
-                            <span className="text-slate-500">[{new Date().toLocaleTimeString()}]</span>
-                             <span className="text-slate-600">{feed.text}</span>
-                        </div>
-                    ))}
-                </div>
-            </div>
+            {loading ? (
+              <div className="panel divide-y divide-line">
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="px-5 py-3.5 flex items-center gap-3">
+                    <div className="w-7 h-7 rounded bg-raised" />
+                    <div className="h-2.5 rounded bg-raised flex-1 max-w-[40%]" />
+                    <div className="h-2.5 rounded bg-raised w-16 ml-auto" />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <ScanList scans={scans} />
+            )}
+          </section>
         </div>
+
+        {/* ------------------------------------------------------- right rail */}
+        <aside className="space-y-4 lg:sticky lg:top-8">
+          <div className="grid grid-cols-2 lg:grid-cols-1 gap-4">
+            <Stat
+              icon={ShieldAlert}
+              label="Highest risk"
+              value={stats.worst}
+              unit="/ 100"
+              note={scans.length ? 'Worst single scan recorded.' : 'No scans yet.'}
+              tone={stats.worst > 70 ? 'crit' : 'neutral'}
+            />
+            <Stat
+              icon={ShieldCheck}
+              label="High severity"
+              value={stats.high}
+              unit={stats.high === 1 ? 'finding' : 'findings'}
+              note={stats.high ? 'Fix these before anything else.' : 'Nothing high severity found.'}
+              tone={stats.high > 0 ? 'crit' : 'ok'}
+            />
+            <Stat
+              icon={Layers}
+              label="Rule categories hit"
+              value={stats.categories}
+              unit="of 15"
+              note="Distinct vulnerability classes seen across your code scans."
+            />
+            <Stat
+              icon={Clock}
+              label="Last scan"
+              value={
+                scans[0] ? new Date(scans[0].createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'
+              }
+              note={scans[0] ? new Date(scans[0].createdAt).toLocaleDateString() : 'Run your first scan.'}
+            />
+          </div>
+
+          <div className="panel p-4">
+            <p className="label mb-2">How scoring works</p>
+            <p className="text-2xs text-ink-3 leading-relaxed">
+              Severity and confidence are weighted, then saturated so twenty findings
+              outrank one without pinning the scale. Repeat hits of the same rule
+              count less each time. The number is comparable between scans, not an
+              absolute measure of danger.
+            </p>
+          </div>
+        </aside>
       </div>
     </div>
   );
