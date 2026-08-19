@@ -62,10 +62,13 @@ export default {
       keyframes: {
         'fade-up': { '0%': { opacity: '0', transform: 'translateY(4px)' }, '100%': { opacity: '1', transform: 'none' } },
         sweep: { '0%': { transform: 'translateX(-100%)' }, '100%': { transform: 'translateX(300%)' } },
+        'fade-up-slow': { '0%': { opacity: '0', transform: 'translateY(14px)' }, '100%': { opacity: '1', transform: 'none' } },
+        'orbit': { '0%': { 'offset-distance': '0%' }, '100%': { 'offset-distance': '100%' } },
       },
       animation: {
         'fade-up': 'fade-up .28s cubic-bezier(.2,.7,.3,1) both',
         sweep: 'sweep 1.6s cubic-bezier(.4,0,.2,1) infinite',
+        'fade-up-slow': 'fade-up-slow 3s cubic-bezier(.16,.84,.22,1) both',
       },
     },
   },
