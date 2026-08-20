@@ -4,7 +4,7 @@ import {
 } from 'recharts';
 import {
   ShieldAlert, ShieldCheck, HelpCircle, Cpu, Fingerprint, Film, Image as ImageIcon,
-  Users, Clock, Info,
+  Users, Clock, Info, AlertTriangle,
 } from 'lucide-react';
 import { ScanResult, ForensicSignal, FrameScore } from '../types';
 import { RiskDial } from './RiskBadge';
@@ -109,10 +109,38 @@ const MediaReport: React.FC<{ scan: ScanResult }> = ({ scan }) => {
 
   return (
     <div className="space-y-10">
+      {/* ------------------------------------------------- no model: say so loudly */}
+      {!scan.mlAvailable && (
+        <section role="alert" className="rounded-lg border border-high/50 bg-high/10 p-5">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-high shrink-0 mt-0.5" strokeWidth={1.75} />
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold tracking-tight text-high">
+                No trained model loaded — this is not a detection
+              </h2>
+              <p className="mt-2 text-sm text-ink-2 leading-relaxed max-w-[70ch]">
+                The classifier weights are missing, so only the forensic signals ran. On the
+                held-out set those score <span className="num">AUC 0.58</span> — near chance
+                once media has been re-encoded, which covers nearly everything people share.
+                Authentic and manipulated files land on similar numbers here, so comparing two
+                scans tells you nothing.
+              </p>
+              <p className="mt-2 text-sm text-ink-2 leading-relaxed">
+                Run{' '}
+                <code className="font-mono text-2xs rounded border border-line bg-inset px-1.5 py-0.5">
+                  ./start train
+                </code>{' '}
+                to train the model, then scan again.
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* ------------------------------------------------------------ verdict */}
       <section className={`rounded-lg border ${ring} p-6`}>
         <div className="grid sm:grid-cols-[auto_1fr] gap-7 items-center">
-          <RiskDial score={scan.riskScore} size={124} />
+          <RiskDial score={scan.riskScore} size={124} unscored={!scan.mlAvailable} />
 
           <div className="min-w-0">
             <div className="flex items-center gap-2.5 mb-1.5">
@@ -144,13 +172,6 @@ const MediaReport: React.FC<{ scan: ScanResult }> = ({ scan }) => {
                 <dd className="text-2xs text-ink-3">evidence only, no weight</dd>
               </div>
             </dl>
-
-            {!scan.mlAvailable && (
-              <p className="mt-4 rounded border border-high/40 bg-high/10 px-3 py-2 text-2xs text-high leading-relaxed">
-                No trained model loaded, so this comes from forensic signals alone.
-                Those are erased by re-encoding — treat it as inconclusive.
-              </p>
-            )}
           </div>
         </div>
       </section>

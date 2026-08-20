@@ -129,6 +129,12 @@ bytes ─▶ sniff type ─▶ sample frames ─▶ model region ─┬─▶ CN
                                                       └─▶ Grad-CAM overlay
 ```
 
+The trained model (4.5 MB) is **committed to this repository**, so a clone scans
+media immediately. `./start train` reproduces it from scratch — it is not a
+prerequisite. Without the weights the service does not guess: it labels every
+verdict inconclusive, draws an empty dial, and says on the report that forensics
+alone are near chance.
+
 ### Results — held-out test split
 
 | | AUC-ROC | Accuracy | Precision | Recall |
