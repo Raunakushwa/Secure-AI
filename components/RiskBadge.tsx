@@ -24,15 +24,17 @@ const STROKE: Record<Band, string> = {
  * category. The band name sits under the digits so the meaning survives without
  * colour.
  */
-export const RiskDial: React.FC<{ score: number; size?: number; caption?: string }> = ({
-  score,
-  size = 132,
-  caption,
-}) => {
+export const RiskDial: React.FC<{
+  score: number;
+  size?: number;
+  caption?: string;
+  /** No model behind the number: draw an empty dial rather than a confident figure. */
+  unscored?: boolean;
+}> = ({ score, size = 132, caption, unscored = false }) => {
   const b = band(score);
   const r = (size - 14) / 2;
   const c = 2 * Math.PI * r;
-  const pct = Math.max(0, Math.min(100, score)) / 100;
+  const pct = unscored ? 0 : Math.max(0, Math.min(100, score)) / 100;
 
   return (
     <div className="inline-flex flex-col items-center gap-1.5">
@@ -48,8 +50,10 @@ export const RiskDial: React.FC<{ score: number; size?: number; caption?: string
         </svg>
         <div className="absolute inset-0 grid place-items-center">
           <div className="text-center leading-none">
-            <div className={`num text-3xl font-semibold ${TEXT[b.key]}`}>{Math.round(score)}</div>
-            <div className="label mt-1.5">{b.label}</div>
+            <div className={`num text-3xl font-semibold ${unscored ? 'text-ink-3' : TEXT[b.key]}`}>
+              {unscored ? '—' : Math.round(score)}
+            </div>
+            <div className="label mt-1.5">{unscored ? 'Unscored' : b.label}</div>
           </div>
         </div>
       </div>

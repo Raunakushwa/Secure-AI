@@ -1,7 +1,10 @@
 .venv/
 data/
 models/
+# Checkpoints are ignored by default, but the trained detector ships with the
+# repo (4.5 MB) so a fresh clone works without a 1.5 GB download and a training run.
 *.pt
+!deepfake_model.pt
 *.pth
 *.onnx
 __pycache__/

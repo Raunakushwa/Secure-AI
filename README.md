@@ -42,6 +42,7 @@ account.
 | `./start stop` | shut everything down |
 | `./start logs` | tail every service log |
 | `./start doctor` | check prerequisites and explain anything missing |
+| `./start train` | retrain the media model from scratch (optional) |
 | `./start bench` | run the analyzer and detector benchmarks |
 | `./start reset` | remove installed dependencies |
 
