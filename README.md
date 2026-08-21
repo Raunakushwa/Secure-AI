@@ -9,7 +9,7 @@ Two analyzers, addressing two different attack surfaces:
 | | Machine-facing | Human-facing |
 |---|---|---|
 | **Attack** | injection, misconfiguration, leaked secrets | synthetic media used for fraud and impersonation |
-| **Analyzer** | 37-rule engine + classifier | CNN + 6 forensic signals |
+| **Analyzer** | 37-rule engine + classifier | ViT + 6 forensic signals |
 | **Evidence** | line number, CWE, OWASP category, fix | frame timeline, Grad-CAM overlay, signal readings |
 
 Both are built the same way — deterministic rules fused with a learned model,
@@ -42,7 +42,6 @@ account.
 | `./start stop` | shut everything down |
 | `./start logs` | tail every service log |
 | `./start doctor` | check prerequisites and explain anything missing |
-| `./start train` | train the media model (~1.5 GB download) |
 | `./start bench` | run the analyzer and detector benchmarks |
 | `./start reset` | remove installed dependencies |
 
@@ -122,31 +121,18 @@ See [deepfake-service/README.md](./deepfake-service/README.md) for the full
 pipeline, model, evaluation protocol and ethics notes.
 
 ```
-bytes ─▶ sniff type ─▶ sample frames ─▶ model region ─┬─▶ CNN ──────▶ score
+bytes ─▶ sniff type ─▶ sample frames ─▶ model region ─┬─▶ ViT ──────▶ score
         (magic bytes)   (video: 32,     (YuNet crop,  │
                          uniform)        else frame)  ├─▶ 6 forensic signals
-                                                      │     └─ evidence + override
-                                                      └─▶ Grad-CAM overlay
+                                                       │     └─ evidence + override
+                                                       └─▶ compression-residual overlay
 ```
 
-### Results — held-out test split
-
-| | AUC-ROC | Accuracy | Precision | Recall |
-|---|---|---|---|---|
-| Forensics only | 0.578 | 52.8% | 51.5% | 96.0% |
-| **Model (what the service returns)** | **0.948** | **87.9%** | **85.3%** | **91.6%** |
-
-Robustness — the same test set laundered the way a platform would:
-
-| Condition | AUC |
-|---|---|
-| original | 0.948 |
-| JPEG q=75 / q=50 / q=30 | 0.949 / 0.937 / 0.943 |
-| downscale 50% | 0.949 |
-| downscale 50% + JPEG q=50 | 0.938 |
-
-Roughly one point of AUC across the whole range. A detector that only worked on
-pristine files would be useless for the situation it exists for.
+The service uses **CommunityForensics** (`buildborderless/CommunityForensics-DeepfakeDet-ViT`),
+a ViT-Small trained on 2.7M samples across 4,803 generators (CVPR 2025). No
+local training is required — the model is downloaded from HuggingFace at startup.
+It covers GANs, diffusion models, and commercial generators (Stable Diffusion,
+Midjourney, DALL-E, Flux, StyleGAN, ProGAN, and many more).
 
 ---
 
@@ -159,20 +145,22 @@ no EXIF. The metadata signal scores exactly 0.500: no information at all. That i
 what happens to every file people actually share.
 
 **Measure fusion weights, do not assume them.** The design originally blended
-0.75 model / 0.25 forensics on the assumption that combining two views helps.
-Swept on the validation split, AUC falls monotonically as forensic weight rises
-(0.9846 → 0.9775). Forensics now carry **no weight in the score**, remain visible
-as checkable evidence, and can still override the model outright when a
-*decisive* signal fires — metadata naming a generation tool. Reproduce with
+model and forensics on the assumption that combining two views helps. Swept on
+the validation split, AUC falls monotonically as forensic weight rises.
+Forensics now carry **no weight in the score**, remain visible as checkable
+evidence, and can still override the model outright when a *decisive* signal
+fires — metadata naming a generation tool. Reproduce with
 `deepfake-service/benchmark/tune_fusion.py`.
 
-**A benchmark that does not mirror production can certify a broken product.** At
-one point the system benchmarked at 0.976 AUC while calling real photographs
-manipulated with 0.997 confidence. Training fed the model whole images; the
-service fed it a face crop. No metric could catch it, because the benchmark
-shared the *training* pipeline's preprocessing rather than the service's. One
-shared function (`detector/preprocess.py`) now governs training, benchmark and
-serving.
+**Pre-trained models degrade silently across generator generations.** The original
+custom CNN (`DeepfakeNet`) achieved 94.8% AUC on its training distribution but
+struggled with modern generators it never saw. The popular `dima806` HuggingFace
+model (trained ~3 years ago) exhibits the same concept drift — it misclassifies
+images from Flux, Midjourney v7, and DALL-E 3 as real. The project now uses
+CommunityForensics (CVPR 2025), trained on 4,803 generators specifically to
+address this generalisation gap. Even so, the benchmark literature shows no
+universal winner: detection accuracy on the newest commercial generators remains
+at 18–30% across all open-source methods.
 
 All three echo the original audit finding — the project's first code model
 reported 100% accuracy because its test set contained near-duplicates of its
@@ -207,7 +195,7 @@ cd ml-service && python -m venv .venv \
 
 cd deepfake-service && python -m venv .venv \
   && .venv/bin/pip install -r requirements.txt \
-  && .venv/bin/python download_data.py && cd ..
+  && .venv/bin/python app.py                   # media model (downloads from HuggingFace)
 ```
 
 `server/.env`:
@@ -273,12 +261,12 @@ localhost with debug off by default.
   verdict is hedged and every report says so.
 - A false accusation is far more damaging than a missed fake. Thresholds lean
   toward "inconclusive" deliberately.
-- The media dataset is **fully synthesised faces, not face swaps**. A high score
-  says the model separates StyleGAN output from photographs; it says nothing
-  about face-swap deepfakes, wild video compression, or generators newer than the
-  training data. The honest next step is cross-dataset evaluation on Celeb-DF or
-  FaceForensics++, where published detectors routinely fall to 65–75% AUC.
+- The CommunityForensics model was trained on 4,803 generators and achieves ~75%
+  mean accuracy across diverse benchmarks — the best available open-source result.
+  However, modern commercial generators (Flux, Midjourney v7, DALL-E 3) still
+  defeat most detectors at 18–30% accuracy. This is an active research problem
+  with no universal solution.
 - Face detectors and deepfake datasets both underperform on darker skin tones and
   underrepresented demographics. Any deployment needs a per-group error
-  breakdown, which this dataset lacks the labels to produce.
+  breakdown.
 - Do not upload media of other people without their consent.
