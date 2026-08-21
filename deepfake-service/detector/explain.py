@@ -1,13 +1,10 @@
 """
 Visual explanation of a model decision.
 
-Grad-CAM over the last convolutional block: weight each feature map by how much
-increasing it would increase the "manipulated" logit, sum, and overlay the
-result. A reviewer can then see *where* the model objected, which is the
-difference between a number they have to trust and evidence they can check.
-
-Falls back to a forensic residual map when no model is loaded, so the report
-always has something visual to show.
+Tries Grad-CAM over the last convolutional block when available (custom CNN),
+otherwise falls back to a forensic residual map. The ViT-based HuggingFace
+model does not have conv layers to hook into, so it always uses the forensic
+fallback - which still gives the reviewer something visual to check.
 """
 from __future__ import annotations
 
@@ -18,7 +15,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from .model import INPUT_SIZE, TORCH_AVAILABLE, preprocess
+from .model import TORCH_AVAILABLE
 
 if TORCH_AVAILABLE:
     import torch
@@ -50,13 +47,17 @@ def gradcam(model, rgb: np.ndarray) -> np.ndarray | None:
     """
     Grad-CAM heat map in [0, 1], or None when unavailable.
 
-    Gradients must be enabled explicitly here because the service disables them
-    globally for inference speed.
+    Works with custom CNN models that have a layer4 attribute (e.g. DeepfakeNet).
+    Returns None for ViT or other architectures without standard conv blocks,
+    falling back to the forensic heatmap in explain().
     """
     if model is None or not TORCH_AVAILABLE:
         return None
     try:
         net = model.net
+        if not hasattr(net, "layer4"):
+            return None
+
         activations: dict[str, "torch.Tensor"] = {}
 
         def hook(_m, _inp, out):
@@ -66,10 +67,14 @@ def gradcam(model, rgb: np.ndarray) -> np.ndarray | None:
         handle = net.layer4.register_forward_hook(hook)
         try:
             with torch.enable_grad():
-                x = preprocess(rgb).requires_grad_(True)
-                logit = net(x)
+                import PIL.Image
+                img = PIL.Image.fromarray(rgb)
+                inputs = model.processor(images=img, return_tensors="pt")
+                inputs = {k: v.requires_grad_(True) for k, v in inputs.items()}
+                outputs = net(**inputs)
+                logits = outputs.logits
                 net.zero_grad(set_to_none=True)
-                logit.sum().backward()
+                logits.sum().backward()
 
                 acts = activations.get("value")
                 if acts is None or acts.grad is None:
