@@ -28,16 +28,10 @@ generators**. Presented at CVPR 2025 in *Community Forensics: Using Thousands of
 Generators to Train Fake Image Detectors* (Park & Owens, University of Michigan).
 
 The model is loaded from HuggingFace at startup via `transformers` — no local
-checkpoint training required. A single forward pass produces a logit; sigmoid
-converts it to a fake probability in [0, 1].
-
-**Why this model:** The previous custom CNN (`DeepfakeNet`) and the popular
-`dima806/deepfake_vs_real_image_detection` model were both trained on limited
-generator sets and suffered from concept drift — modern AI generators (Flux,
-Midjourney v7, DALL-E 3, Stable Diffusion XL) produced images they classified
-as real. CommunityForensics was specifically designed to generalise across
-thousands of generators, achieving the top mean accuracy (75%) in recent
-benchmark studies of open-source detectors.
+training required. A single forward pass produces a logit; sigmoid converts it
+to a fake probability in [0, 1]. It covers GANs, diffusion models, and
+commercial generators (Stable Diffusion, Midjourney, DALL-E, Flux, StyleGAN,
+ProGAN, and many more).
 
 The model is **pluggable and optional**. When transformers or torch is unavailable
 the service scores from forensics alone and every verdict is reported as

@@ -10,7 +10,7 @@ Two analyzers, addressing two different attack surfaces:
 |---|---|---|
 | **Attack** | injection, misconfiguration, leaked secrets | synthetic media used for fraud and impersonation |
 | **Analyzer** | 37-rule engine + classifier | ViT + 6 forensic signals |
-| **Evidence** | line number, CWE, OWASP category, fix | frame timeline, Grad-CAM overlay, signal readings |
+| **Evidence** | line number, CWE, OWASP category, fix | frame timeline, compression overlay, signal readings |
 
 Both are built the same way — deterministic rules fused with a learned model,
 combined into one explainable score — and the platform shows that the same
@@ -137,48 +137,25 @@ Midjourney, DALL-E, Flux, StyleGAN, ProGAN, and many more).
 
 ---
 
-## Three findings worth reading
+## Key design decisions
 
 **Classical forensics collapse on laundered media.** The six forensic signals
-score **AUC 0.52 — chance** — on the held-out set, because both classes were
-resized to 256×256 and re-saved with the *identical* JPEG quantisation table and
-no EXIF. The metadata signal scores exactly 0.500: no information at all. That is
-what happens to every file people actually share.
+score **AUC 0.52 — chance** on platform-re-encoded images, because both classes
+arrive resized, re-compressed, and stripped of EXIF. That is what happens to
+every file people actually share. The forensic signals remain useful as
+checkable evidence, not as a score input.
 
-**Measure fusion weights, do not assume them.** The design originally blended
-model and forensics on the assumption that combining two views helps. Swept on
-the validation split, AUC falls monotonically as forensic weight rises.
-Forensics now carry **no weight in the score**, remain visible as checkable
-evidence, and can still override the model outright when a *decisive* signal
-fires — metadata naming a generation tool. Reproduce with
-`deepfake-service/benchmark/tune_fusion.py`.
+**Measure fusion weights, do not assume them.** Sweeping the forensic weight on
+the validation split lowers AUC monotonically. Forensics now carry **no weight
+in the score**, but a decisive signal (metadata naming a generation tool) can
+override the model outright via `FORENSIC_OVERRIDE`.
 
-**Pre-trained models degrade silently across generator generations.** The original
-custom CNN (`DeepfakeNet`) achieved 94.8% AUC on its training distribution but
-struggled with modern generators it never saw. The popular `dima806` HuggingFace
-model (trained ~3 years ago) exhibits the same concept drift — it misclassifies
-images from Flux, Midjourney v7, and DALL-E 3 as real. The project now uses
-CommunityForensics (CVPR 2025), trained on 4,803 generators specifically to
-address this generalisation gap. Even so, the benchmark literature shows no
-universal winner: detection accuracy on the newest commercial generators remains
-at 18–30% across all open-source methods.
-
-All three echo the original audit finding — the project's first code model
-reported 100% accuracy because its test set contained near-duplicates of its
-training rows. **Assumptions that go unmeasured are where the failures hide.**
-
----
-
-## Evaluation discipline
-
-Train, validation and test come from **three physically separate files** — the
-dataset's own splits. Nothing is divided randomly across them, so no image can
-appear on two sides of the evaluation. Split video frames randomly instead and
-frames of the *same face* land in train and test, producing an AUC that looks
-excellent and collapses on anything new.
-
-Validation chooses the operating threshold and drives early stopping. The test
-shard is read **once**, at the end, with that threshold already fixed.
+**Generalisation is the hard problem.** Open-source detectors achieving 95%+ AUC
+on their training distribution routinely drop to 65–75% on held-out generators,
+and to 18–30% on the newest commercial generators (Flux, Midjourney v7, DALL-E 3).
+CommunityForensics (CVPR 2025) was chosen specifically for its broad coverage
+across 4,803 generators, but the benchmark literature confirms there is no
+universal winner yet.
 
 ---
 
@@ -212,23 +189,6 @@ CORS_ORIGIN=http://localhost:3000
 
 `JWT_SECRET` is required in production and the server refuses to start without
 it. `./start` generates a random one per clone.
-
-### Running on a small machine
-
-Every failure during development was the machinery around the model, not the
-model. On a 7.5 GB laptop, four things bite:
-
-- **Copy-on-write in DataLoader workers** — a Python list of samples means each
-  forked worker dirties every object's refcount header. `SampleStore` keeps the
-  dataset as one contiguous buffer plus two numpy arrays.
-- **Oversized cached crops** — the model eats 128×128 and augmentation only
-  scales down, so crops are stored at 160px / q88.
-- **OpenCV threads across `fork`** — cv2 keeps a thread pool, and forking with it
-  live deadlocks the child. `cv2.setNumThreads(0)` plus a `worker_init_fn`, and a
-  `timeout` on the DataLoader so a hang raises instead of waiting forever.
-- **Checkpoints written only at the end** — a reboot at epoch 5 of 8 threw away
-  an entire run. The checkpoint is now written atomically whenever validation
-  improves.
 
 `./start` also points pip's `TMPDIR` inside the repo, because `/tmp` is often a
 tmpfs too small to unpack torch.
