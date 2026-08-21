@@ -115,20 +115,22 @@ def _verdict(prob: float, model_available: bool) -> tuple[str, str]:
 
     The wording is deliberately hedged. A detector output is an indicator for
     human review, never proof, and the UI copy has to say so.
+
+    The CommunityForensics model (CVPR 2025) outputs a sigmoid probability
+    [0,1] where higher = more likely fake. Thresholds are set conservatively
+    because even the best detector has ~25% error rate on modern generators.
     """
     if not model_available:
-        # Forensics alone cannot support a confident call, especially on media
-        # that has been re-encoded by a platform.
         if prob >= 0.65:
             return "Inconclusive - forensic anomalies present", "Low"
         return "Inconclusive - no trained model available", "Low"
-    if prob >= 0.85:
+    if prob >= 0.70:
         return "Likely manipulated", "High"
-    if prob >= 0.60:
+    if prob >= 0.45:
         return "Possibly manipulated", "Medium"
-    if prob >= 0.35:
+    if prob >= 0.25:
         return "Inconclusive", "Low"
-    if prob >= 0.15:
+    if prob >= 0.10:
         return "Likely authentic", "Medium"
     return "Likely authentic", "High"
 

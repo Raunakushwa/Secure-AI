@@ -15,6 +15,10 @@ flask-cors
 torch
 torchvision
 
+# HuggingFace inference (pre-trained deepfake detector, no training needed)
+transformers
+accelerate
+
 # Training and evaluation only
 pyarrow
 scikit-learn

@@ -5,3 +5,4 @@ models/
 *.pth
 *.onnx
 __pycache__/
+data_broad/
