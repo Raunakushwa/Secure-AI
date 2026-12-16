@@ -62,25 +62,9 @@ router.post('/scan', auth, async (req: ExpressRequest, res: ExpressResponse) => 
     // 2. ML prediction (null when the service is down)
     const mlScore = await getVulnerabilityProbability(contentToScan);
 
-    // 3. Let the model raise a flag *before* scoring, so the flag actually
-    //    counts toward the score. Previously it was appended afterwards (F-09).
+    // 3. Preserve only deterministic findings for scoring. The model score
+    // is stored separately and displayed as an unvalidated review signal.
     const issues = [...findings];
-    if (mlScore !== null && mlScore > 0.8 && findings.length === 0) {
-      issues.push({
-        ruleId: 'ML-FLAG',
-        type: 'ML_FLAG',
-        severity: 'Medium',
-        confidence: 'Low',
-        cwe: 'n/a',
-        owasp: 'n/a',
-        description:
-          'The model scored this submission as suspicious but no rule matched. This is a prompt for human review, not a specific defect.',
-        recommendation: 'Review manually. If a real issue is found, add a rule for it.',
-        line: 1,
-        snippet: '',
-        location: 'whole submission',
-      });
-    }
 
     // 4. Score
     const breakdown = computeRiskScore(issues, mlScore);
