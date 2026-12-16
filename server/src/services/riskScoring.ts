@@ -4,7 +4,7 @@ const SEVERITY_WEIGHT = { High: 10, Medium: 5, Low: 2 } as const;
 const CONFIDENCE_FACTOR = { High: 1, Medium: 0.75, Low: 0.5 } as const;
 
 /** Controls how quickly the static score approaches 100. */
-const SATURATION = 30;
+const SATURATION = 10; // exploratory review-priority setting; not calibrated exploit likelihood
 
 export interface ScoreBreakdown {
   riskScore: number;
@@ -26,8 +26,8 @@ export interface ScoreBreakdown {
  *  - the total saturates smoothly instead of being clamped, so a file can get
  *    worse indefinitely without the number becoming meaningless.
  *
- * When the ML service is unreachable its contribution is zero rather than a
- * silent 0.5 — a clean file scores 0, not 10.
+ * The classifier is evidence only; it does not increase or decrease the
+ * rule-based score. The score does not establish absence of vulnerabilities.
  */
 export const computeRiskScore = (
   findings: Finding[],
@@ -48,11 +48,9 @@ export const computeRiskScore = (
 
   const staticScore = 100 * (1 - Math.exp(-weightedPoints / SATURATION));
   const mlAvailable = mlScore !== null && mlScore !== undefined;
-  const mlContribution = mlAvailable ? (mlScore as number) * 100 : 0;
+  const mlContribution = 0; // classifier probability is retained separately as review evidence
 
-  const riskScore = mlAvailable
-    ? 0.85 * staticScore + 0.15 * mlContribution
-    : staticScore;
+  const riskScore = staticScore;
 
   return {
     riskScore: Math.round(riskScore),

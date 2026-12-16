@@ -1,4 +1,5 @@
 import rules from './rules';
+import { scanPythonContext, pythonContextRuleCount } from './pythonContext';
 import { Finding, Rule, Language } from './types';
 
 /** How many following lines are joined when testing a wrapped statement. */
@@ -88,7 +89,7 @@ export interface AnalysisResult {
  * lines still match. After a window match we skip past it for that rule so the
  * same finding is not reported once per overlapping window.
  */
-export function analyzeDetailed(source: string): AnalysisResult {
+export function analyzeDetailed(source: string, options: { pythonContext?: boolean } = {}): AnalysisResult {
   const text = typeof source === 'string' ? source : String(source ?? '');
   const lines = text.split(/\r?\n/);
   const language = detectLanguage(text);
@@ -139,6 +140,13 @@ export function analyzeDetailed(source: string): AnalysisResult {
     }
   }
 
+  const usePythonContext = options.pythonContext !== false && (language === 'py' || (language === 'any' && /^\s*(?:def|from|import)\s/m.test(text)));
+  if (usePythonContext) {
+    for (const finding of scanPythonContext(text)) {
+      if (!findings.some(f => f.line === finding.line && f.cwe === finding.cwe)) findings.push(finding);
+    }
+  }
+
   findings.sort((a, b) => {
     const order = { High: 0, Medium: 1, Low: 2 } as const;
     return order[a.severity] - order[b.severity] || a.line - b.line;
@@ -148,7 +156,7 @@ export function analyzeDetailed(source: string): AnalysisResult {
     findings,
     language,
     linesScanned: lines.length,
-    rulesEvaluated: active.length,
+    rulesEvaluated: active.length + (usePythonContext ? pythonContextRuleCount : 0),
   };
 }
 

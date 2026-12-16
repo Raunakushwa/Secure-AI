@@ -172,7 +172,7 @@ const ScanReport: React.FC = () => {
         <>
           {/* ------------------------------------------------------- summary */}
           <section className="mt-8 grid sm:grid-cols-[auto_1fr] gap-8 items-center">
-            <RiskDial score={scan.riskScore} />
+            <div><RiskDial score={scan.riskScore} /><p className="text-xs text-ink-3 mt-2">Score reflects matched evidence, not proof of safety. Review all findings regardless of score.</p></div>
 
             <dl className="grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-5">
               {[
@@ -198,7 +198,7 @@ const ScanReport: React.FC = () => {
                   {scan.mlAvailable && scan.mlScore != null ? (
                     <>
                       <span className="num text-ink">{(scan.mlScore * 100).toFixed(1)}%</span>
-                      <span className="text-ink-3"> · contributes 15% of the score</span>
+                      <span className="text-ink-3"> · separate review signal; not included in the score</span>
                     </>
                   ) : (
                     <span className="text-high">
